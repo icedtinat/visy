@@ -10,8 +10,8 @@
 - Rejected: 直接替换已成功预约的生产界面，避免意外启动任务。
 - Rests on: design-flow/SKILL.md (local skill)。
 
-## Viso refinement
-User requested a simpler shared brand, richer monochrome surfaces, direct overview editing, multiple consulates and custom controls. Prototype now uses Viso, route arcs and a dot texture, a 50/50 monitoring/preferences layout, multi-select location chips, month calendars and styled interval menus. Applies only to the interactive preview; production configuration is untouched.
+## Visy refinement
+User requested a simpler shared brand, richer monochrome surfaces, direct overview editing, multiple consulates and custom controls. Prototype now uses Visy, route arcs and a dot texture, a 50/50 monitoring/preferences layout, multi-select location chips, month calendars and styled interval menus. Applies only to the interactive preview; production configuration is untouched.
 
 ## Preference-first overview
 The user requested a compact animated check card inside the preference editor, a digital particle style based on the linked Inspora reference, unified Kubai icons, and plain localized copy. The preview now uses a black dotted-wave card with pause/reduced-motion support. The main title names U.S. visa appointments. Runtime errors retain action/recovery information while ornamental subtitles are removed.

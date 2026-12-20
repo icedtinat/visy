@@ -1,4 +1,4 @@
-# Viso development
+# Visy development
 
 Read README.md and docs/HANDOFF.md first. The modern UI is an isolated, fictional-data preview in .design-flow/local-visa/prototype.html. The Python service still serves the legacy web/ UI. Do not claim they are integrated.
 

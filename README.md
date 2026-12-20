@@ -1,4 +1,4 @@
-# Viso
+# Visy
 
 本地运行的美签预约助手，正在将现有加拿大 / Toronto 后端升级为清晰的双语界面。
 
@@ -14,8 +14,8 @@
 需要 Git 和 Python 3，不需要安装 Python 依赖或设计技能。
 
 ```sh
-git clone https://github.com/icedtinat/viso.git
-cd viso
+git clone https://github.com/icedtinat/visy.git
+cd visy
 python3 -m http.server 4173 --bind 127.0.0.1 --directory .design-flow/local-visa
 ```
 
@@ -31,7 +31,7 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory .design-flow/local-visa
 
 - `.design-flow/local-visa/prototype.html`：新版界面，内联 CSS、JS 和 SVG。
 - `.design-flow/local-visa/flow.yaml`：页面与交互流程。
-- `docs/copy-viso.md`：文案、双语和图标规范。
+- `docs/copy-visy.md`：文案、双语和图标规范。
 - `app.py`、`engine.py`、`helper.py`、`core.py`、`observations.py`：旧版服务与预约流程。
 - `web/`：旧版界面；启动后端显示的是它，并非新版预览。
 - `tests/`：原有功能与模拟站点测试。
