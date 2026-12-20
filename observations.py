@@ -1,0 +1,120 @@
+"""Local sampling history. A discovery is not a consulate's release timestamp."""
+import csv
+import hashlib
+import io
+import json
+import os
+import sqlite3
+import uuid
+from collections import defaultdict
+from datetime import datetime
+from core import TZ, eligible
+
+
+def context_key(config):
+    payload={k:config[k] for k in ('schedule_id','city','earliest_date','latest_date')}
+    return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()[:24]
+
+
+class Observations:
+    def __init__(self,root):
+        self.path=root/'observations.sqlite3'
+        root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        with self.connect() as db:
+            db.executescript('''
+            CREATE TABLE IF NOT EXISTS attempts (
+              id TEXT PRIMARY KEY, context TEXT NOT NULL, started TEXT NOT NULL,
+              ended TEXT, status TEXT NOT NULL, reason TEXT);
+            CREATE INDEX IF NOT EXISTS attempts_context ON attempts(context,started);
+            CREATE TABLE IF NOT EXISTS snapshots (
+              attempt TEXT NOT NULL, context TEXT NOT NULL, scope TEXT NOT NULL,
+              observed TEXT NOT NULL, dates TEXT NOT NULL, PRIMARY KEY(attempt,scope));
+            CREATE INDEX IF NOT EXISTS snapshots_scope ON snapshots(context,scope,observed);
+            CREATE TABLE IF NOT EXISTS discoveries (
+              attempt TEXT NOT NULL, context TEXT NOT NULL, day TEXT NOT NULL,
+              observed TEXT NOT NULL, after_observation TEXT, kind TEXT NOT NULL,
+              target INTEGER NOT NULL, gap_seconds REAL,
+              PRIMARY KEY(attempt,day));
+            ''')
+        os.chmod(self.path,0o600)
+
+    def connect(self):
+        db=sqlite3.connect(self.path,timeout=0.25)
+        db.row_factory=sqlite3.Row
+        return db
+
+    def begin(self,c,now=None):
+        key=uuid.uuid4().hex
+        stamp=(now or datetime.now(TZ)).astimezone(TZ).isoformat()
+        with self.connect() as db:
+            db.execute('INSERT INTO attempts VALUES (?,?,?,?,?,?)',(key,context_key(c),stamp,None,'checking',None))
+        return key
+
+    def observe(self,attempt,c,scopes,days,now=None):
+        now=(now or datetime.now(TZ)).astimezone(TZ); stamp=now.isoformat(); context=context_key(c)
+        days=sorted(set(days)); target=set(eligible(days,c,now.date())); discovered=[]
+        with self.connect() as db:
+            for scope in sorted(set(scopes)):
+                visible=[d.isoformat() for d in days if d.isoformat().startswith(scope+'-')]
+                if db.execute('SELECT 1 FROM snapshots WHERE attempt=? AND scope=?',(attempt,scope)).fetchone():
+                    continue # Overlapping calendar pages must not double-count a sample.
+                prev=db.execute("SELECT s.* FROM snapshots s JOIN attempts a ON a.id=s.attempt WHERE s.context=? AND s.scope=? AND a.status='ok' ORDER BY s.observed DESC LIMIT 1",(context,scope)).fetchone()
+                old=set(json.loads(prev['dates'])) if prev else set()
+                for day in sorted(set(visible)-old):
+                    was_seen=db.execute("SELECT 1 FROM discoveries d JOIN attempts a ON a.id=d.attempt WHERE d.context=? AND d.day=? AND a.status='ok' LIMIT 1",(context,day)).fetchone()
+                    kind=('reappeared' if was_seen else 'new') if prev else 'baseline'
+                    gap=(now-datetime.fromisoformat(prev['observed'])).total_seconds() if prev else None
+                    row=dict(day=day,observed=stamp,after_observation=prev['observed'] if prev else None,
+                             kind=kind,target=any(d.isoformat()==day for d in target),gap_seconds=gap)
+                    db.execute('INSERT OR IGNORE INTO discoveries VALUES (?,?,?,?,?,?,?,?)',
+                               (attempt,context,day,stamp,row['after_observation'],kind,int(row['target']),gap))
+                    discovered.append(row)
+                for day in sorted(old-set(visible)):
+                    gap=(now-datetime.fromisoformat(prev['observed'])).total_seconds()
+                    row=dict(day=day,observed=stamp,after_observation=prev['observed'],kind='removed',
+                             target=c['earliest_date']<=day<=c['latest_date'],gap_seconds=gap)
+                    db.execute('INSERT OR IGNORE INTO discoveries VALUES (?,?,?,?,?,?,?,?)',
+                               (attempt,context,day,stamp,row['after_observation'],'removed',int(row['target']),gap))
+                    discovered.append(row)
+                db.execute('INSERT INTO snapshots VALUES (?,?,?,?,?)',(attempt,context,scope,stamp,json.dumps(visible)))
+        return discovered
+
+    def finish(self,attempt,status,reason=None,now=None):
+        if status not in ('ok','error','interrupted'): raise ValueError('Invalid observation status')
+        with self.connect() as db:
+            db.execute('UPDATE attempts SET ended=?,status=?,reason=? WHERE id=?',
+                       ((now or datetime.now(TZ)).astimezone(TZ).isoformat(),status,reason,attempt))
+
+    def summary(self,c):
+        context=context_key(c)
+        with self.connect() as db:
+            attempts=[dict(r) for r in db.execute('SELECT * FROM attempts WHERE context=? ORDER BY started',(context,))]
+            found=[dict(r) for r in db.execute('SELECT * FROM discoveries WHERE context=? ORDER BY observed DESC',(context,))]
+        completed={a['id'] for a in attempts if a['status']=='ok'}
+        found=[r for r in found if r['attempt'] in completed]
+        by_attempt=defaultdict(list)
+        for row in found: by_attempt[row['attempt']].append(row)
+        buckets=defaultdict(lambda:dict(checks=0,hits=0,target_hits=0))
+        sampled=set(); good=0
+        for a in attempts:
+            if a['status']!='ok': continue
+            dt=datetime.fromisoformat(a['started']).astimezone(TZ); sampled.add(dt.date().isoformat()); good+=1
+            bucket=buckets[(dt.weekday(),dt.hour)]; bucket['checks']+=1
+            new=[r for r in by_attempt[a['id']] if r['kind'] in ('new','reappeared') and r['gap_seconds'] is not None and r['gap_seconds']<=7200]
+            bucket['hits']+=bool(new); bucket['target_hits']+=any(r['target'] for r in new)
+        hourly=[dict(weekday=d,hour=h,**v) for (d,h),v in sorted(buckets.items())]
+        return dict(successful_checks=good,failed_checks=sum(a['status']=='error' for a in attempts),
+                    sample_days=len(sampled),first_observation=attempts[0]['started'] if attempts else None,
+                    new_dates=sum(r['kind'] in ('new','reappeared') for r in found),
+                    target_new_dates=sum(r['kind'] in ('new','reappeared') and r['target'] for r in found),
+                    baseline_dates=sum(r['kind']=='baseline' for r in found),
+                    recent=found[:12],hourly=hourly,
+                    sufficient=good>=100 and len(sampled)>=14)
+
+    def export_csv(self,c):
+        out=io.StringIO(); w=csv.writer(out)
+        w.writerow(['observed_at_toronto','previous_observation_at','appointment_date','observation_type','matches_target','observation_gap_seconds'])
+        with self.connect() as db:
+            for r in db.execute("SELECT d.* FROM discoveries d JOIN attempts a ON a.id=d.attempt WHERE d.context=? AND a.status='ok' ORDER BY d.observed",(context_key(c),)):
+                w.writerow([r['observed'],r['after_observation'] or '',r['day'],r['kind'],bool(r['target']),r['gap_seconds'] if r['gap_seconds'] is not None else ''])
+        return '\ufeff'+out.getvalue()

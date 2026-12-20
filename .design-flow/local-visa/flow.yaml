@@ -1,0 +1,113 @@
+version: 1
+title: Viso
+subtitle: 本地预约助手 · 黑白双主题 · 中英文 · 交互预览均为示例数据
+viewport: { width: 1320, height: 960 }
+lanes:
+  - { id: setup, title: 连接账号与预约偏好, tone: neutral }
+  - { id: monitor, title: 监控、观测与设置, tone: neutral }
+  - { id: recovery, title: 错误、恢复与保护, tone: danger, enter: any }
+screens:
+  - id: H00
+    title: 欢迎与本地隐私
+  - id: A01
+    title: 连接账号
+    lane: setup
+  - id: A02
+    title: 确认现有申请组
+    lane: setup
+  - id: P01
+    title: 领馆和日期范围
+    lane: setup
+  - id: R01
+    title: 运行授权与最终确认
+    lane: setup
+  - id: D01
+    title: 美签预约与偏好
+    lane: monitor
+  - id: O01
+    title: 观测图表与记录
+    lane: monitor
+  - id: S01
+    title: 账号与设置
+    lane: monitor
+  - id: Z01
+    title: 手动暂停与空数据
+    lane: monitor
+  - id: X01
+    title: 正在自动恢复连接
+    lane: recovery
+  - id: X02
+    title: 官网需要你完成验证
+    lane: recovery
+  - id: X03
+    title: 先核实这次预约
+    lane: recovery
+  - id: X04
+    title: 断开本机账号？
+    lane: recovery
+  - id: X05
+    title: 网站要求延长等待
+    lane: recovery
+  - id: X06
+    title: 本机服务连接已断开
+    lane: recovery
+  - id: X07
+    title: 登录信息需要更新
+    lane: recovery
+  - id: B01
+    title: 预约成功与只读保护
+    lane: monitor
+edges:
+  - { from: H00, to: A01, label: 连接账号 }
+  - { from: H00, to: D01, label: 美签预约与偏好 }
+  - { from: A01, to: A02, label: 确认现有申请组 }
+  - { from: A01, to: H00, label: 欢迎与本地隐私 }
+  - { from: A02, to: A01, label: 连接账号 }
+  - { from: A02, to: B01, label: 预约成功与只读保护 }
+  - { from: A02, to: P01, label: 领馆和日期范围 }
+  - { from: P01, to: A02, label: 确认现有申请组 }
+  - { from: P01, to: R01, label: 运行授权与最终确认 }
+  - { from: R01, to: D01, label: 美签预约与偏好 }
+  - { from: R01, to: P01, label: 领馆和日期范围 }
+  - { from: D01, to: O01, label: 观测图表与记录 }
+  - { from: D01, to: S01, label: 账号与设置, kind: back }
+  - { from: D01, to: X01, label: 正在自动恢复连接 }
+  - { from: D01, to: Z01, label: 手动暂停与空数据 }
+  - { from: O01, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: O01, to: S01, label: 账号与设置, kind: back }
+  - { from: S01, to: A01, label: 连接账号, kind: back }
+  - { from: S01, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: S01, to: O01, label: 观测图表与记录 }
+  - { from: S01, to: P01, label: 领馆和日期范围, kind: back }
+  - { from: S01, to: X04, label: 断开本机账号？ }
+  - { from: Z01, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: Z01, to: O01, label: 观测图表与记录 }
+  - { from: Z01, to: P01, label: 领馆和日期范围, kind: back }
+  - { from: Z01, to: S01, label: 账号与设置, kind: back }
+  - { from: X01, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: X01, to: Z01, label: 手动暂停与空数据 }
+  - { from: X02, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: X02, to: Z01, label: 手动暂停与空数据 }
+  - { from: X03, to: B01, label: 预约成功与只读保护 }
+  - { from: X03, to: S01, label: 账号与设置, kind: back }
+  - { from: X04, to: H00, label: 欢迎与本地隐私, kind: back }
+  - { from: X04, to: S01, label: 账号与设置, kind: back }
+  - { from: X05, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: X05, to: Z01, label: 手动暂停与空数据 }
+  - { from: X06, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: X06, to: S01, label: 账号与设置, kind: back }
+  - { from: X07, to: A01, label: 连接账号, kind: back }
+  - { from: X07, to: Z01, label: 手动暂停与空数据 }
+  - { from: B01, to: D01, label: 美签预约与偏好, kind: back }
+  - { from: B01, to: O01, label: 观测图表与记录 }
+  - { from: B01, to: S01, label: 账号与设置, kind: back }
+notes:
+  - 所有屏幕右上角可切换中英文与明暗主题。所有数字、申请人和账号都是示例。
+  - 原型不连接官网、不保存密码、不提交预约。城市选项是设计范围，非已验证兼容声明。
+  - 运行状态依据心跳和最近成功检查分别呈现；有实际验证码、限流或结果未知时不绕过。
+  - 遇到错误可由任一步进入 recovery 行。官网已有预约进入 B01，不开启自动抢号。
+  - 正式版本数据流：操作系统凭据库 → 本地服务 → 已授权官网；观测数据库保留在本机。
+
+  - 概览以预约偏好为主，检查倒计时收为偏好区内的黑色粒子动画小卡片。领馆支持多选；日期使用可切换月份的日历，间隔使用自定义选项面板。
+
+  - 全界面同一语言；品牌 Viso 保持不变。图标来自 Kubai 双色规范，功能图标统一 20px。粒子背景支持暂停和减少动态效果。

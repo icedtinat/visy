@@ -1,0 +1,25 @@
+# Local accounts, sessions, records and credentials
+.private/
+**/.private/
+.env
+.env.*
+!.env.example
+config.json
+*.sqlite*
+*.db
+*.log
+*.jsonl
+# Local dependencies and generated artifacts
+.venv/
+.browsers/
+__pycache__/
+*.pyc
+.DS_Store
+output/
+*.app/
+*.plist
+# Local design review state
+.design-flow/**/approval.json
+.design-flow/**/comments.json
+.design-flow/**/layout.json
+.design-flow/**/.last-valid.yaml

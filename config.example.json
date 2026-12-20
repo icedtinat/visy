@@ -1,0 +1,26 @@
+{
+  "email": "",
+  "schedule_id": "",
+  "city": "Toronto",
+  "visa_type": "B2",
+  "earliest_date": "2026-12-11",
+  "latest_date": "2027-02-15",
+  "interval_seconds": 1800,
+  "priority_windows": [
+    {
+      "weekdays": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "start": "00:00",
+      "end": "00:00",
+      "interval_seconds": 300
+    }
+  ],
+  "auto_book": false,
+  "align_checks": true,
+  "observation_latest_date": "2027-12-31"
+}
