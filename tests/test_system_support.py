@@ -77,8 +77,9 @@ class PlatformTests(unittest.TestCase):
         module = Mock()
         with patch.object(sys, 'platform', 'win32'), patch.dict(sys.modules, {'keyring.backends.Windows': module}):
             backend = helper.keychain()
-            self.assertIs(backend, module.WinVaultKeyring.return_value)
-            self.assertEqual(backend.persist, 'local machine')
+            vault = module.WinVaultKeyring.return_value
+            self.assertEqual(vault.persist, 'local machine')
+            self.assertIs(backend.priority, vault.priority)
             module.WinVaultKeyring.side_effect = RuntimeError('fake backend detail')
             with self.assertRaisesRegex(RuntimeError, 'Windows 凭据管理器') as failure:
                 app.Controller().configure(dict(email='example@example.invalid', detect_only=True,
@@ -88,6 +89,49 @@ class PlatformTests(unittest.TestCase):
         with patch.object(sys, 'platform', 'unsupported'):
             with self.assertRaises(helper.Pause):
                 helper.keychain()
+
+    def test_windows_vault_replaces_a_single_target_and_forgets_it(self):
+        # Exercise the pinned keyring backend, replacing only its OS calls.
+        from keyring.backends import Windows
+
+        class Missing(Exception):
+            winerror, funcname = 1168, 'CredRead'
+
+        records = {}
+        def read(*, TargetName, Type):
+            if TargetName not in records:
+                raise Missing()
+            return records[TargetName]
+
+        def write(item, flags):
+            self.assertEqual(item['Persist'], 2)
+            records[item['TargetName']] = dict(item, CredentialBlob=item['CredentialBlob'].encode('utf-16'))
+
+        cred = Mock(CRED_TYPE_GENERIC=1, CRED_PERSIST_LOCAL_MACHINE=2, CRED_PERSIST_ENTERPRISE=3)
+        cred.CredRead.side_effect = read
+        cred.CredWrite.side_effect = write
+        cred.CredDelete.side_effect = lambda *, TargetName, Type: records.pop(TargetName)
+        with patch.object(Windows, 'win32cred', cred, create=True), \
+                patch.object(Windows, 'pywintypes', Mock(error=Missing), create=True), \
+                patch.object(sys, 'platform', 'win32'):
+            ctrl = app.Controller()
+            first = 'one@example.invalid'
+            second = 'two@example.invalid'
+            for number, email in enumerate([first, first, first.upper(), second]):
+                secret = f'测试-{number}'
+                ctrl.configure(dict(email=email, password=secret, detect_only=True, auto_book=False))
+                self.assertEqual(list(records), [helper.SERVICE])
+                self.assertEqual(helper.keychain().get_password(helper.SERVICE, email), secret)
+                self.assertEqual(cred.CredWrite.call_count, number + 1)
+            self.assertIsNone(helper.keychain().get_password(helper.SERVICE, first))
+            helper.keychain().delete_password(helper.SERVICE, first)
+            self.assertEqual(helper.keychain().get_password(helper.SERVICE, second), secret)
+            cred.CredWrite.side_effect = OSError('vault unavailable')
+            with self.assertRaises(RuntimeError):
+                ctrl.configure(dict(email=first, password='unused', detect_only=True, auto_book=False))
+            self.assertEqual(helper.keychain().get_password(helper.SERVICE, second), secret)
+            ctrl.forget()
+            self.assertEqual(records, {})
 
     def test_windows_sleep_request_released_even_on_exception(self):
         dll = Mock()
@@ -105,3 +149,24 @@ class PlatformTests(unittest.TestCase):
                 patch.dict(sys.modules, winsound=sound):
             helper.notify('请查看预约窗口')
         sound.MessageBeep.assert_called_once_with(sound.MB_ICONEXCLAMATION)
+
+
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
+                     and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
+                     'Synthetic credential check only on an isolated Windows CI worker')
+class HostedVaultTests(unittest.TestCase):
+    def test_one_disposable_vault_entry(self):
+        from uuid import uuid4
+        # Never read the app's own target or any previously configured account.
+        service = 'Visy-CI-' + uuid4().hex
+        username = 'fixture@example.invalid'
+        store = helper.keychain()
+        self.assertIsNone(store.get_password(service, username))
+        try:
+            store.set_password(service, username, 'synthetic-first')
+            self.assertEqual(store.get_password(service, username), 'synthetic-first')
+            store.set_password(service, username, 'synthetic-测试')
+            self.assertEqual(store.get_password(service, username), 'synthetic-测试')
+        finally:
+            store.delete_password(service, username)
+        self.assertIsNone(store.get_password(service, username))

@@ -1,11 +1,11 @@
 """Visy for Windows. Run the local dashboard in its own Chrome app window."""
 import ctypes
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import app
 import helper
@@ -27,23 +27,45 @@ def launch_window(chrome, origin):
     ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def close_window(process):
-    """Request a normal close only for the application profile's own windows."""
+def window_titles(process):
+    """List only top-level windows of our Chrome profile, including minimized ones."""
     from ctypes import wintypes
     user = ctypes.windll.user32
+    windows = {}
     if process.poll() is not None:
-        return
+        return windows
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def close(hwnd, _):
+    def collect(hwnd, _):
         owner = wintypes.DWORD()
         handle = wintypes.HWND(hwnd)
         user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
         if owner.value == process.pid and user.IsWindowVisible(handle):
-            user.PostMessageW(handle, 0x0010, 0, 0)  # WM_CLOSE
+            title = ctypes.create_unicode_buffer(256)
+            user.GetWindowTextW(handle, title, len(title))
+            windows[hwnd] = title.value
         return True
 
-    user.EnumWindows(close, 0)
+    user.EnumWindows(collect, 0)
+    return windows
+
+
+def dashboard_handle(process):
+    # The page can finish loading just before Chrome displays its window.
+    for _ in range(50):
+        for hwnd, title in window_titles(process).items():
+            if 'Visy' in title:
+                return hwnd
+        if process.poll() is not None:
+            break
+        time.sleep(.1)
+    raise RuntimeError('No Visy window found.')
+
+
+def close_window(process):
+    from ctypes import wintypes
+    for hwnd in window_titles(process):
+        ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)  # WM_CLOSE
 
 
 class WindowController(app.Controller):
@@ -77,9 +99,12 @@ def run_window(chrome, *, check=False):
                     raise RuntimeError('The dashboard window closed at startup.')
             else:
                 raise RuntimeError('The dashboard did not load.')
+            dashboard = dashboard_handle(process)
             if not check:
                 threading.Thread(target=controller.watchdog, args=(done,), daemon=True).start()
-                while service.is_alive() and process.poll() is None:
+                # The official statement may be open in a second Chrome window.
+                # Its lifetime must not keep an invisible monitor running.
+                while service.is_alive() and dashboard in window_titles(process):
                     service.join(.25)
         finally:
             done.set()

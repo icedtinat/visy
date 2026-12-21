@@ -21,6 +21,35 @@ def credentials_label() -> str:
     return 'Windows 凭据管理器' if sys.platform == 'win32' else '钥匙串'
 
 
+class WindowsCredentials:
+    """One local Windows Credential Manager entry for the active Visy account."""
+
+    def __init__(self):
+        from keyring.backends.Windows import WinVaultKeyring
+        self._vault = WinVaultKeyring()
+        self._vault.persist = 'local machine'
+
+    @property
+    def priority(self):
+        return self._vault.priority
+
+    def get_password(self, service, username):
+        item = self._vault._read_credential(service)
+        if item and item['UserName'] == username:
+            return item.value
+        return None
+
+    def set_password(self, service, username, password):
+        # keyring 25.7.0's multi-account set_password archives the previous secret
+        # under a second target. A single CredWrite replaces only our own entry.
+        self._vault._set_password(service, username, password)
+
+    def delete_password(self, service, username):
+        item = self._vault._read_credential(service)
+        if item and item['UserName'] == username:
+            self._vault._delete_password(service)
+
+
 def chrome_path() -> Path | None:
     if sys.platform == 'win32':
         for name in ('ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'):

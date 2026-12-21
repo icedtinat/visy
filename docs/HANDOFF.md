@@ -1,8 +1,12 @@
 # Development and Verification
 
-Visy checks U.S. B2 interview appointments at selected locations in Canada on macOS. See the [Chinese](../README.md) or [English](../README.en.md) guide for installation and use.
+Visy checks U.S. B2 interview appointments at selected locations in Canada on Windows and macOS. See the [Chinese](../README.md) or [English](../README.en.md) guide for installation and use.
 
-## Entry Points
+## Windows
+
+Run `windows_desktop.py` with Python 3.13 x64, or use `windows\Start Visy.cmd` to install the requirements and launch. The dashboard uses its own Chrome app window. The appointment worker opens a separate temporary browser context. Source and packaged launches share a per-user lock and data in `%LOCALAPPDATA%\Visy`. Never copy a used dashboard profile into a release. Windows stores the current account password in one local Credential Manager entry. The adapter depends on the pinned keyring Windows backend. Run credential replacement tests before changing its version.
+
+## Mac Entry Points
 
 | | Desktop app | Source dashboard |
 | --- | --- | --- |
@@ -23,7 +27,7 @@ The desktop and source versions use separate Keychain entries and local data. Av
 - The ordered `cities` list contains only supported canonical names. A legacy single `city` is still valid. Map each location to a visible, enabled option for this application. A multi-location check compares days across locations, uses selection order to break ties and reloads the chosen location to verify before submitting. A new selection must never reuse another location’s address, date or time. Keep histories per city and combine only selected cities in reports.
 - An existing appointment stops the first-booking flow. A separate one-use approval identifies the original visit. Keep the original location separate from approved destinations. Only earlier days qualify. The worker rechecks the visit before submitting and never cancels first. Approval stays in memory and expires when the task ends.
 - An ambiguous result locks submissions. Confirm the outcome on the official site before resolving a failed request. Retained receipts must match the original account and application. After an interruption, a pending new receipt takes precedence over the archived original.
-- Each version stores passwords in macOS Keychain. The local browser sends credentials to the appointment website to sign in. The local data directory holds the email, discovered schedule ID, settings, logs, observation records and receipts. The dashboard uses browser storage for theme and language.
+- The Mac versions use macOS Keychain. Windows uses Windows Credential Manager. The local browser sends credentials to the appointment website to sign in. The local data directory holds the email, discovered schedule ID, settings, logs, observation records and receipts. The dashboard uses browser storage for theme and language.
 
 ## Run Tests
 
@@ -34,6 +38,19 @@ Install the source dependencies and Google Chrome. From the project root, run
 ```
 
 The suite uses temporary storage and isolated browser contexts. Desktop integration tests exercise the loopback API with a simulated appointment worker. Worker tests serve fixture pages and intercept external requests. Never use real credentials, a real Keychain entry or a live appointment session in tests. Local tests cannot establish live website compatibility.
+
+## Build the Windows App
+
+Use Windows 11 x64 with Chrome and Python 3.13 x64 installed. In a clean checkout, run these commands in PowerShell.
+
+```powershell
+py -3.13 -m venv .build-venv
+.\.build-venv\Scripts\python.exe -m pip install --only-binary=:all: -r windows\requirements-build.txt
+.\.build-venv\Scripts\python.exe -B -m unittest discover -s tests
+.\.build-venv\Scripts\python.exe windows\build.py
+```
+
+The builder creates a portable `output\Visy-Windows-x64.zip` with the icon, Python runtime, web assets and licenses, plus a SHA-256 file. It extracts the archive and starts Visy against an empty temporary profile. The smoke test requires a working Chrome window and checks that the Playwright driver can start a separate browser. No sign-in is required. CI repeats these checks on a hosted Windows runner when the preview branch is updated. The workflow only uploads a temporary artifact. The executable has no publisher signature.
 
 ## Build the macOS App
 

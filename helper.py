@@ -110,11 +110,7 @@ def notify(message):
 
 def keychain():
     if sys.platform == 'win32':
-        from keyring.backends.Windows import WinVaultKeyring
-        vault = WinVaultKeyring()
-        # Never use the default roaming persistence or an auto-selected backend.
-        vault.persist = 'local machine'
-        return vault
+        return system_support.WindowsCredentials()
     if sys.platform == 'darwin':
         from keyring.backends.macOS import Keyring
         return Keyring()
