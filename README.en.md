@@ -4,6 +4,15 @@
 
 Visy checks for U.S. B2 visa interview openings across Canada from your own computer. Book your first interview or look for an earlier date. Your operating system stores your password locally, so you can keep it private from booking agents. Visy is free for personal use.
 
+> [!WARNING]
+> **Disclaimer — Read before using Visy**
+>
+> Item 3 of the [Terms of Use](https://ais.usvisa-info.com/en-ca/niv/information/privacy_policy) for the U.S. visa appointment site in Canada prohibits automated access, including bots and scripts. Visy automates sign-in, appointment checks, booking and rescheduling. This restriction applies even if you use your own account on your own computer or only check for openings without booking.
+>
+> The site may suspend or terminate your account and report it to the relevant parties. The [official FAQ](https://ais.usvisa-info.com/en-ca/niv/information/faqs#covid_19_appt_avail_access_acct_limit) also warns that repeatedly refreshing a page over an extended period can lead to account deactivation.
+>
+> Visy is an unofficial tool and cannot guarantee a booking or an earlier date. **Before connecting your account, read the current terms, confirm whether you have permission to use Visy and decide whether to proceed.** Use Visy at your own risk. Without permission, check and book manually on the official site.
+
 ## Download Visy 0.4.0
 
 | Direct download | Requirements | After downloading |
