@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -8,7 +9,7 @@ from unittest.mock import patch
 import helper
 from core import TZ, delay, eligible, validate, window_active, next_aligned_check
 
-CONFIG = json.loads((helper.ROOT / 'config.example.json').read_text())
+CONFIG = json.loads((helper.ROOT / 'config.example.json').read_text(encoding='utf-8'))
 # Stable legacy fixture; independent of the user's current defaults.
 CONFIG.update(schedule_id='000123',earliest_date='2026-12-11',latest_date='2027-01-31',
               observation_latest_date='2027-12-31',interval_seconds=1800,priority_windows=[dict(weekdays=[3],start='00:00',end='00:00',interval_seconds=900)])
@@ -51,6 +52,7 @@ class Rules(unittest.TestCase):
         for changes in ({'city':'London'},{'interval_seconds':60},{'auto_book':'yes'}):
             with self.assertRaises(ValueError): validate(dict(CONFIG,**changes))
 
+    @unittest.skipIf(os.name == 'nt', 'Windows access is governed by ACLs')
     def test_private_file_permissions(self):
         with tempfile.TemporaryDirectory() as d, patch.object(helper,'PRIVATE',Path(d)):
             helper.save('config.json',{'test':True})

@@ -3,7 +3,7 @@ import os
 import re
 import time
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from system_support import chrome_path, credentials_label
 from urllib.parse import urljoin, urlparse
 import helper
 import booking_status
@@ -161,7 +161,7 @@ class Worker:
 
     def login(self):
         if '/users/sign_in' not in self.page.url: return
-        self.status('reconnecting','正在使用本机钥匙串中的密码登录官网。',next_check=None)
+        self.status('reconnecting',f'正在使用{credentials_label()}中的密码登录官网。',next_check=None)
         self.log('正在登录美签预约官网。')
         helper.trusted(self.page)
         self.check_rate()
@@ -183,8 +183,8 @@ class Worker:
         try:
             secret=helper.keychain().get_password(helper.SERVICE,self.c['email'])
         except Exception:
-            raise Intervention('无法读取本机钥匙串。请解锁钥匙串并允许 Visy 访问后继续。') from None
-        if not secret: raise Intervention('钥匙串中没有密码。请在账户设置中重新保存。')
+            raise Intervention(f'无法读取{credentials_label()}。请检查系统权限并允许 Visy 访问后继续。') from None
+        if not secret: raise Intervention(f'{credentials_label()}中没有密码。请在账户设置中重新保存。')
         try:
             self.stopped()
             helper.trusted(self.page)
@@ -767,8 +767,8 @@ class Worker:
         launch={}
         if bundle.is_dir():
             os.environ['PLAYWRIGHT_BROWSERS_PATH']=str(bundle)
-        elif Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome').is_file():
-            launch['channel']='chrome'
+        elif chrome := chrome_path():
+            launch['executable_path']=str(chrome)
         from playwright.sync_api import sync_playwright
         failures=0
         transient_failures=0

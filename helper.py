@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Local-only AIS helper. Passwords stay in macOS Keychain, sessions in memory."""
+"""Local-only AIS helper. Passwords stay in the OS credential store, sessions in memory."""
 import argparse
-import fcntl
+import system_support
 import booking_status
 import json
 import os
 import re
 import sys
+import threading
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -14,8 +15,8 @@ from urllib.parse import urlparse
 from core import TZ, canonical_city, delay, eligible, selected_cities, validate
 
 ROOT = Path(__file__).resolve().parent
-PRIVATE = ROOT / '.private'
-SERVICE = 'local.toronto-visa-helper'
+PRIVATE = system_support.private_directory(ROOT)
+SERVICE = 'com.icedtinat.visy' if sys.platform == 'win32' else 'local.toronto-visa-helper'
 ORIGIN = 'https://ais.usvisa-info.com'
 
 class Pause(Exception):
@@ -27,45 +28,101 @@ class Unavailable(Pause):
 class Backoff(Exception):
     pass
 
+def ensure_private():
+    # Python 3.13 applies a private ACL on Windows for mkdir(mode=0o700).
+    PRIVATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if sys.platform != 'win32':
+        PRIVATE.chmod(0o700)
+
+
+# Windows will not replace an open file. Serialize the worker, watchdog and UI
+# so no reader has the destination open and no two writes share a temporary file.
+_storage_lock = threading.Lock()
+
+
 def save(name, data):
-    PRIVATE.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(PRIVATE, 0o700)
+    with _storage_lock:
+        _save(name, data)
+
+
+def _save(name, data):
+    ensure_private()
     temp = PRIVATE / (name + '.tmp')
-    with temp.open('w') as f:
-        os.chmod(temp, 0o600)
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    temp.replace(PRIVATE / name)
+    try:
+        with temp.open('w', encoding='utf-8') as f:
+            if sys.platform != 'win32':
+                temp.chmod(0o600)
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        # On Windows, replacement fails if the source file handle is still open.
+        temp.replace(PRIVATE / name)
+    finally:
+        temp.unlink(missing_ok=True)
+
 
 def read(name, default=None):
     p = PRIVATE / name
-    return json.loads(p.read_text()) if p.exists() else default
+    with _storage_lock:
+        try:
+            return json.loads(p.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return default
+
+
+def console(message):
+    # Windowed applications have no console. A redirected legacy Windows stream
+    # may reject Chinese characters. Neither should interrupt a booking check.
+    if sys.stdout is not None:
+        try:
+            print(message, flush=True)
+        except (OSError, UnicodeError, ValueError):
+            pass
+
 
 def event(kind, **details):
     # Never log URLs, credentials, page bodies, exceptions or browser storage.
     entry = dict(at=datetime.now(TZ).isoformat(), event=kind, **details)
-    print(json.dumps(entry, ensure_ascii=False), flush=True)
-    with (PRIVATE / 'events.jsonl').open('a') as f:
-        os.chmod(f.name, 0o600)
-        f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+    line = json.dumps(entry, ensure_ascii=False)
+    console(line)
+    with (PRIVATE / 'events.jsonl').open('a', encoding='utf-8') as f:
+        if sys.platform != 'win32':
+            os.chmod(f.name, 0o600)
+        f.write(line + '\n')
+
 
 def notify(message):
-    print('\a\n' + message, flush=True)
-    # Pass notification text as an argument, never interpolate executable AppleScript.
-    import subprocess
-    subprocess.run(['/usr/bin/osascript', '-e',
-        'on run argv\ndisplay notification (item 1 of argv) with title "Visy · 加拿大美签助手" sound name "Glass"\nend run',message],
-        capture_output=True, timeout=10, check=False)
+    console('\a\n' + message)
+    if sys.platform == 'win32':
+        # The message itself stays in the dashboard. No blocking dialog on the worker.
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        except (ImportError, OSError, RuntimeError):
+            pass
+    elif sys.platform == 'darwin':
+        # Pass notification text as an argument, never interpolate executable AppleScript.
+        import subprocess
+        subprocess.run(['/usr/bin/osascript', '-e',
+            'on run argv\ndisplay notification (item 1 of argv) with title "Visy · 加拿大美签助手" sound name "Glass"\nend run',message],
+            capture_output=True, timeout=10, check=False)
+
 
 def keychain():
-    if sys.platform != 'darwin':
-        raise Pause('此版本仅支持 macOS 钥匙串，不会回退到明文保存密码。')
-    from keyring.backends.macOS import Keyring
-    return Keyring()
+    if sys.platform == 'win32':
+        from keyring.backends.Windows import WinVaultKeyring
+        vault = WinVaultKeyring()
+        # Never use the default roaming persistence or an auto-selected backend.
+        vault.persist = 'local machine'
+        return vault
+    if sys.platform == 'darwin':
+        from keyring.backends.macOS import Keyring
+        return Keyring()
+    raise Pause('此系统没有受支持的凭据存储，不会回退到明文保存密码。')
+
 
 def setup():
-    # Use the same validation, Keychain and account/receipt checks as the desktop UI.
+    # Use the same validation, credential storage and account/receipt checks as the desktop UI.
     os.execv(sys.executable, [sys.executable, str(ROOT / 'app.py'), '--open'])
 
 def trusted(page):
@@ -91,7 +148,7 @@ def login(page, c):
         ok.click()
     secret = keychain().get_password(SERVICE, c['email'])
     if not secret:
-        raise Pause('钥匙串未找到密码，请运行配置。')
+        raise Pause(f'{system_support.credentials_label()}未找到密码，请运行配置。')
     page.get_by_label(re.compile('^Email')).fill(c['email'])
     page.get_by_label('Password', exact=True).fill(secret)
     del secret
@@ -353,12 +410,11 @@ def run(dry_run=False):
         raise Pause('请选择 Visy 桌面版或运行 python app.py --open 进行多领馆监控。')
     if read('submission.json'):
         raise Pause('存在预约提交记录。请先在官网确认结果，再运行 resolve；不会重复提交。')
-    lock = (PRIVATE / 'run.lock').open('w')
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = system_support.lock_file(PRIVATE / 'run.lock')
     except BlockingIOError:
         raise Pause('已有一个助手在运行，请勿重复启动。') from None
-    with sync_playwright() as p:
+    with lock, system_support.keep_awake(), sync_playwright() as p:
         browser = p.chromium.launch(channel='chrome', headless=False, chromium_sandbox=True)
         context = browser.new_context(locale='en-CA', timezone_id='America/Toronto')
         page = context.new_page()
@@ -422,7 +478,7 @@ def run(dry_run=False):
                     notify('连续出现限流或繁忙，已停止。请稍后人工检查。')
                     return
                 event('waiting', seconds=wait)
-                # Keep the browser responsive, including after Mac sleep/wake.
+                # Keep the browser responsive, including after sleep/wake.
                 until = time.monotonic() + wait
                 while time.monotonic() < until:
                     page.wait_for_timeout(min(1000, max(1, (until-time.monotonic())*1000)))
@@ -430,7 +486,6 @@ def run(dry_run=False):
             event('deadline_reached')
         finally:
             browser.close()
-            lock.close()
 
 def resolve():
     state = read('submission.json')
@@ -446,7 +501,7 @@ def resolve():
 
 def main():
     os.umask(0o077)
-    PRIVATE.mkdir(mode=0o700, exist_ok=True)
+    ensure_private()
     parser = argparse.ArgumentParser(description='加拿大 B2 本地预约助手')
     parser.add_argument('command', choices=['setup','run','check','status','resolve','forget-password'])
     args = parser.parse_args()
@@ -462,14 +517,14 @@ def main():
         elif args.command == 'forget-password':
             c = read('config.json')
             if c: keychain().delete_password(SERVICE, c['email'])
-            print('已删除助手在钥匙串中保存的密码。')
+            print(f'已删除助手在{system_support.credentials_label()}中保存的密码。')
     except (Pause, ValueError) as e:
         print(str(e), file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):
         print('\n已停止。')
     except Exception:
-        print('操作未完成；为避免泄露凭据，不输出异常详情。请检查环境或钥匙串权限。', file=sys.stderr)
+        print(f'操作未完成。为避免泄露凭据，不输出异常详情。请检查环境或{system_support.credentials_label()}权限。', file=sys.stderr)
         return 1
     return 0
 

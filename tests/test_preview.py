@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect, sync_playwright
 
+from system_support import chrome_path
+
 WEB = Path(__file__).resolve().parents[1] / 'web'
 URL = 'https://visy.invalid/'
 NOW = datetime(2032, 3, 4, 12, tzinfo=ZoneInfo('America/Toronto'))
@@ -39,8 +41,7 @@ class DesktopTests(unittest.TestCase):
     def setUpClass(cls):
         pw = sync_playwright().start()
         cls.addClassCleanup(pw.stop)
-        chrome = Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-        cls.browser = pw.chromium.launch(channel='chrome' if chrome.is_file() else None,
+        cls.browser = pw.chromium.launch(channel='chrome' if chrome_path() else None,
                                          headless=True, chromium_sandbox=True)
         cls.addClassCleanup(cls.browser.close)
 
@@ -72,7 +73,7 @@ class DesktopTests(unittest.TestCase):
             return route.abort()
         path = urlsplit(request.url).path
         if path == '/':
-            html = (WEB / 'index.html').read_text().replace('__CSRF__', 'local-test')
+            html = (WEB / 'index.html').read_text(encoding='utf-8').replace('__CSRF__', 'local-test')
             return route.fulfill(body=html, content_type='text/html; charset=utf-8',
                 headers={'Content-Security-Policy': "default-src 'self'; img-src 'self' data:"})
         if path == '/icons/visy.png':
@@ -115,7 +116,7 @@ class DesktopTests(unittest.TestCase):
             self.status.update(state='paused', running=False, next_check=None,
                                rescheduling=False, can_reschedule=False, approval_id=None)
         elif path == '/api/forget':
-            self.status = snapshot()
+            self.status = snapshot(platform=self.status.get('platform'))
         elif path == '/api/resolve':
             self.status.update(receipt=None, state='paused')
         elif path not in ('/api/quit', '/api/focus', '/api/resume'):
@@ -164,6 +165,7 @@ class DesktopTests(unittest.TestCase):
         expect(self.find('html')).to_have_attribute('data-theme', 'dark')
         self.click('[data-lang]')
         expect(self.find('#welcome h1')).to_have_text('Let Your Mac Watch For U.S. Visa Interviews')
+        expect(self.find('.intro-note')).to_contain_text('Keychain')
         self.click('#welcome [data-go=guide]')
         expect(self.find('#guide li')).to_have_count(3)
         expect(self.find('#guide')).not_to_contain_text(GROUP_PROMPT)
@@ -172,6 +174,62 @@ class DesktopTests(unittest.TestCase):
         expect(self.find('#connect')).to_have_text('Connect & Check')
         self.assertGreater(self.find('#guest-logo .visy-icon').bounding_box()['width'], 50)
         self.assertFalse(self.posts)
+
+    def test_windows_account_copy_uses_the_local_credential_manager(self):
+        self.status = snapshot(platform='win32')
+        self.load('#welcome')
+        for lang, manager in (('zh-CN', 'Windows 凭据管理器'), ('en', 'Windows Credential Manager')):
+            if lang == 'en':
+                self.click('[data-lang]')
+                expect(self.find('#welcome h1')).to_have_text('Let Your PC Watch For U.S. Visa Interviews')
+            expect(self.find('.intro-note')).to_contain_text(manager)
+            self.click('#get-started')
+            expect(self.find('#password-hint')).to_contain_text(manager)
+            expect(self.find('#account .side-note')).to_contain_text(manager)
+            expect(self.find('body')).not_to_contain_text(re.compile(r'钥匙串|Keychain|Mac|\{device\}|\{vault\}'))
+            self.click('#account [data-back]')
+        self.assertFalse(self.posts)
+
+    def test_windows_update_disconnect_and_credential_errors(self):
+        self.status = snapshot('attention', platform='win32')
+        self.status['message'] = '无法访问 Windows 凭据管理器。'
+        self.load()
+        self.click('[data-theme-toggle]')
+        self.click('[data-lang]')
+        expect(self.find('#detail')).to_contain_text('Windows Credential Manager')
+        expect(self.find('.rail-bottom')).to_contain_text('Keep your PC awake and online.')
+        self.click('#rail [data-go=settings]')
+        expect(self.find('#settings h1')).to_have_text('Your Account And This PC')
+        expect(self.find('#account-note')).to_contain_text('Windows Credential Manager')
+        self.click('#edit')
+        expect(self.find('#password-hint')).to_contain_text('Leave blank')
+        self.click('[data-lang]')
+        expect(self.find('#password-hint')).to_contain_text('Windows 凭据管理器')
+        self.click('#account [data-back]')
+        self.click('#forget')
+        expect(self.find('#review-note')).to_contain_text('Windows 凭据管理器')
+        self.click('#confirm')
+        expect(self.find('#welcome')).to_be_visible()
+        expect(self.find('.intro-note')).to_contain_text('Windows 凭据管理器')
+        self.assertEqual([p for p, _ in self.posts], ['/api/forget'])
+
+    def test_windows_native_close_warning_and_quit(self):
+        self.status = snapshot('scheduled', True, platform='win32')
+        self.status['config'].update(**DATES, auto_book=True, detect_only=False)
+        self.monitoring()
+        self.load()
+        self.click('[data-theme-toggle]')  # Chrome requires user interaction before prompting.
+        with self.page.expect_event('dialog') as event:
+            self.page.close(run_before_unload=True)
+        self.assertEqual(event.value.type, 'beforeunload')
+        event.value.dismiss()
+        expect(self.find('#monitor')).to_contain_text('暂停监控')
+        self.assertFalse(self.posts)
+        self.click('#rail [data-quit]')
+        self.click('#confirm')
+        expect(self.find('#closed')).to_be_visible()
+        self.assertEqual([p for p, _ in self.posts], ['/api/quit'])
+        self.assertTrue(self.page.evaluate("() => dispatchEvent(new Event('beforeunload', {cancelable:true}))"))
 
     def test_primary_buttons_in_both_themes(self):
         self.page.emulate_media(reduced_motion='no-preference')

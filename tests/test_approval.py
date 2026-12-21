@@ -146,7 +146,7 @@ class ApprovalTests(unittest.TestCase):
                 helper.save('submission.json',pending)
                 self.ctrl.stop()
             raise app.Stopped()
-        with patch('app.subprocess.Popen'),patch('app.Worker') as worker:
+        with patch('system_support.keep_awake'),patch('app.Worker') as worker:
             worker.return_value.run.side_effect=run
             self.ctrl._run(self.config)
         self.assertEqual(helper.read('submission.json'),pending)
@@ -230,7 +230,7 @@ class ApprovalTests(unittest.TestCase):
             else:
                 self.ctrl.stop()
             raise app.Stopped()
-        with patch('app.subprocess.Popen'),patch('app.Worker') as worker:
+        with patch('system_support.keep_awake'),patch('app.Worker') as worker:
             worker.return_value.run.side_effect=run
             self.ctrl._run(self.config)
         self.assertEqual(len(seen),2)

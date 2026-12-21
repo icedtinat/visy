@@ -11,7 +11,17 @@ const time = iso => new Date(iso).toLocaleTimeString('en-GB', {
 const dateIds = ['earliest','latest','through'];
 let csrf = document.querySelector('meta[name="csrf-token"]').content;
 let current, page, pageKey, formKey, pending, records, refreshing, renewal;
-let busy = false, stopped = false, waitingForStop = false, historyVersion = 0;
+let busy = false, quitting = false, stopped = false, waitingForStop = false, historyVersion = 0;
+
+// Use the service's platform, even if the browser reports a different operating system.
+const windows = () => current?.platform === 'win32';
+const vaultError = () => windows() ? 'Check your password and access to Windows Credential Manager.' :
+  'Unlock Keychain and check your password.';
+function localText(zh, en) {
+  const device = windows() ? t('Windows 电脑', 'PC') : 'Mac';
+  const vault = windows() ? t(' Windows 凭据管理器', 'Windows Credential Manager') : t('本机钥匙串', 'Keychain');
+  return t(zh, en).replaceAll('{device}', device).replaceAll('{vault}', vault);
+}
 
 function preferences(key, value) {
   // Only appearance and language go into browser storage.
@@ -23,9 +33,12 @@ function preferences(key, value) {
 root.lang = preferences('language') === 'en' ? 'en' : 'zh-CN';
 root.dataset.theme = preferences('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 const translations = Array.from(document.querySelectorAll('[data-en]'), el => [el, el.textContent]);
+function translateLabels() {
+  for (const [el, zh] of translations) el.textContent = localText(zh, el.dataset.en);
+}
 function translate() {
   document.title = t('Visy · 加拿大美签面谈助手','Visy · U.S. Visa Interviews In Canada');
-  for (const [el, zh] of translations) el.textContent = t(zh, el.dataset.en);
+  translateLabels();
   window.paintVisyIcons();
   if (current && !stopped) {
     render(current, true);
@@ -76,7 +89,7 @@ async function api(path, data, retry = true) {
   }
   const result = await r.json();
   if (!r.ok) {
-    const english = /钥匙串/.test(result.error) ? 'Unlock Keychain and check your password.' :
+    const english = /钥匙串|凭据管理器/.test(result.error) ? vaultError() :
       /原账号|原申请组/.test(result.error) ? 'Reconnect the original account and group to verify the saved submission.' :
       'Check your account, dates and current status before retrying.';
     throw Error(t(result.error || '操作未完成，请重试。', english));
@@ -92,6 +105,13 @@ function clearSecrets() {
   }
 }
 window.addEventListener('pagehide', clearSecrets);
+window.addEventListener('beforeunload', event => {
+  // macOS handles closing in its native window. Quit App already has its own confirmation.
+  if (windows() && current.running && !quitting && !stopped) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
 function validateLoginField(id) {
   const field = $(id);
   const valid = field.validity.valid;
@@ -109,8 +129,8 @@ function accountHints() {
     if (!$(id + '-error').hidden) validateLoginField(id);
   }
   set('account-title', current.configured ? t('更新美签官网账号','Update Your U.S. Visa Account') : t('连接你的美签官网账号','Connect Your U.S. Visa Account'));
-  set('password-hint', same ? t('留空即可继续使用本机钥匙串里的密码。','Leave blank to use your password from Keychain.') :
-    t('保存到本机钥匙串，用于在官网重新登录。','Saved to Keychain for signing in again on the official site.'));
+  set('password-hint', same ? localText('留空即可继续使用{vault}里的密码。','Leave blank to use your password from {vault}.') :
+    localText('保存到{vault}，用于在官网重新登录。','Saved to {vault} for signing in again on the official site.'));
 }
 $('email').oninput = () => {
   $('auto-ack').checked = false;
@@ -295,7 +315,7 @@ function startReview(move) {
 }
 
 $('forget').onclick = () => review('forget', t('断开账号？','Disconnect Account?'),
-  t('会移除钥匙串里的密码、本机账号设置和日期记录。为避免重复提交，已有提交回执会保留，需用原账号核对原申请。','This removes the password from Keychain, local settings and date history. Submission receipts are retained to prevent duplicate bookings. Reconnect the original account and group to verify them.'),
+  localText('会移除{vault}里的密码、本机账号设置和日期记录。为避免重复提交，已有提交回执会保留，需用原账号核对原申请。','This removes the password from {vault}, local settings and date history. Submission receipts are retained to prevent duplicate bookings. Reconnect the original account and group to verify them.'),
   t('断开账号','Disconnect'));
 document.querySelectorAll('[data-quit]').forEach(el => el.onclick = () => review('quit',
   t('退出应用？','Quit The App?'), t('本机服务会停止，无法继续检查名额。改签需要重新授权。','This stops local checks. You will need to authorize rescheduling again.'),
@@ -434,8 +454,9 @@ function homeState(s) {
       s.discovery === 'missing' ?
       t('还没找到可以办理的申请。请在官网窗口完成登录，打开对应的申请，再回到这里点「继续」。',
         'No application found yet. Finish signing in and open your application in the official window, then return here and select Continue.') :
-      t(s.message || '请在官网窗口核对登录和预约状态。', !s.running ?
-      'Check your browser, credentials and Keychain, then reconnect.' :
+      /钥匙串|凭据管理器/.test(s.message) ? t(s.message, vaultError()) :
+      localText(s.message || '请在官网窗口核对登录和预约状态。', !s.running ?
+      'Check your browser, sign-in details and {vault}, then reconnect.' :
       'Open the appointment window. Check sign-in, verification prompts and appointment details before continuing.');
     if (s.running) {
       key = 'focus'; label = focus;
@@ -503,9 +524,10 @@ function render(s, force = false) {
   const previous = current;
   const accountChanged = !previous || previous.configured !== s.configured ||
     previous.account_id !== s.account_id || previous.config.email !== s.config.email;
-  const nextKey = JSON.stringify([s.state, s.config, s.running, s.approval_id, s.current_visit, s.receipt,
+  const nextKey = JSON.stringify([s.platform, s.state, s.config, s.running, s.approval_id, s.current_visit, s.receipt,
     s.rescheduling, s.message, s.discovery, s.today, s.account_id, s.last_check, s.next_check]);
   current = s;
+  if (s.platform !== previous?.platform) translateLabels();
   if (!force && pageKey === nextKey) { tick(); return; }
   if (pending && pending.key !== nextKey && $('review').open) {
     $('review').close();
@@ -530,7 +552,7 @@ function render(s, force = false) {
     homeState(s);
     $('edit').disabled = $('forget').disabled = !!s.running || busy;
     set('account-note', s.running ? t('请先在主页暂停监控或关闭官网窗口，再更新或断开账号。','Pause checks or close the appointment window from Home before changing the account.') :
-      t('密码由本机钥匙串保管。更新账号后会重新检查预约状态。','Your password is in Keychain. Updating the account starts a new status check.'));
+      localText('密码由{vault}保管。更新账号后会重新检查预约状态。','Your password is in {vault}. Updating the account starts a new status check.'));
     if (accountChanged || s.last_check !== previous?.last_check || s.today !== previous?.today) loadHistory();
   }
   if (accountChanged || (page === 'account' && s.running)) navigate(s.configured ? 'home' : 'welcome');
@@ -563,6 +585,7 @@ function configure(data) {
 async function action(name, data) {
   if (busy || stopped || !$('offline').hidden) return;
   busy = true;
+  quitting = name === 'quit';
   warn('');
   $('connect').disabled = $('monitor').disabled = true;
   if (name === 'config' && page === 'account') {
@@ -587,6 +610,7 @@ async function action(name, data) {
     error = e instanceof TypeError ? t('连接中断。请先核对状态，再决定是否重试。','Connection interrupted. Check the current status before retrying.') : e.message;
   } finally {
     busy = false;
+    quitting = false;
     $('connect').disabled = false;
     $('connect').removeAttribute('aria-busy');
     $('connect').firstElementChild.textContent = t('连接并检查','Connect & Check');

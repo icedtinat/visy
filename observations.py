@@ -43,7 +43,8 @@ class Observations:
               target INTEGER NOT NULL, gap_seconds REAL,
               PRIMARY KEY(attempt,day));
             ''')
-        os.chmod(self.path,0o600)
+        if os.name != 'nt':
+            os.chmod(self.path,0o600)
 
     def connect(self):
         db=sqlite3.connect(self.path,timeout=0.25)

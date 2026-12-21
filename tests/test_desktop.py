@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 import app
 import helper
+import system_support
 from booking_status import Booking
 from core import TZ
 
@@ -21,8 +22,8 @@ class DesktopIntegrationTests(unittest.TestCase):
     def setUpClass(cls):
         pw = sync_playwright().start()
         cls.addClassCleanup(pw.stop)
-        chrome = Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-        cls.browser = pw.chromium.launch(channel='chrome' if chrome.is_file() else None,
+        chrome = system_support.chrome_path()
+        cls.browser = pw.chromium.launch(executable_path=chrome,
                                          headless=True, chromium_sandbox=True)
         cls.addClassCleanup(cls.browser.close)
 
@@ -56,7 +57,7 @@ class DesktopIntegrationTests(unittest.TestCase):
             worker.stopped()
 
         for stub in (patch('helper.PRIVATE', Path(private.name)), patch('helper.keychain'),
-                     patch('helper.notify'), patch('app.subprocess'), patch('app.Worker.run', run)):
+                     patch('helper.notify'), patch('system_support.keep_awake'), patch('app.Worker.run', run)):
             stub.start()
             self.addCleanup(stub.stop)
         self.ctrl = app.Controller()

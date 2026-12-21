@@ -17,7 +17,7 @@
   --pixel:#79baff;--spark:#c2e4ff;
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC",sans-serif;letter-spacing:-.015em}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC","Segoe UI",sans-serif;letter-spacing:-.015em}
 button,input,select{font:inherit}
 button,a,input,select{outline-offset:4px}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--focus)}

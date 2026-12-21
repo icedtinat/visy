@@ -46,7 +46,7 @@ class AccountTests(unittest.TestCase):
         self.assertNotIn('schedule_id',self.ctrl.snapshot()['config'])
         self.assertNotIn(self.data['password'],json.dumps(self.ctrl.snapshot()))
         for path in helper.PRIVATE.iterdir():
-            self.assertNotIn(self.data['password'],path.read_text())
+            self.assertNotIn(self.data['password'],path.read_text(encoding='utf-8'))
         self.keys.return_value.get_password.return_value=self.data['password']
         self.ctrl.configure(dict(self.data,schedule_id='',password='',auto_book=True))
         self.keys.return_value.get_password.assert_called_once_with(helper.SERVICE,self.data['email'])
@@ -142,7 +142,7 @@ class HTTPTests(unittest.TestCase):
         with patch('helper.keychain') as keys:
             self.post('config',payload).read()
             keys.return_value.set_password.assert_called_once_with(helper.SERVICE,'fixture@example.invalid','FAKE-TEST-PASSWORD')
-        stored=(Path(self.tmp.name)/'config.json').read_text()
+        stored=(Path(self.tmp.name)/'config.json').read_text(encoding='utf-8')
         self.assertNotIn('FAKE-TEST-PASSWORD',stored)
         status=self.opener.open(self.origin+'/api/status').read().decode()
         self.assertNotIn('FAKE-TEST-PASSWORD',status)

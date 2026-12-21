@@ -1,5 +1,6 @@
 import csv
 import io
+import os
 import tempfile
 import unittest
 from datetime import date,datetime,timedelta
@@ -71,7 +72,8 @@ class ObservationTests(unittest.TestCase):
         csv=self.store.export_csv(CONFIG)
         self.assertIn('2026-12-11T10:30:00-05:00',csv)
         self.assertIn('new,True,1800.0',csv)
-        self.assertEqual(self.store.path.stat().st_mode&0o777,0o600)
+        if os.name != 'nt':
+            self.assertEqual(self.store.path.stat().st_mode&0o777,0o600)
     def test_changed_target_has_separate_baseline(self):
         self.sample([date(2027,1,12)])
         other=dict(CONFIG,latest_date='2027-01-20')

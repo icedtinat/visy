@@ -2,12 +2,12 @@
 """Loopback-only desktop companion. No credentials in URLs, logs or browser storage."""
 import argparse
 import errno
-import fcntl
 import hashlib
 import json
 import os
 import secrets
-import subprocess
+import sys
+import system_support
 import threading
 import time
 import webbrowser
@@ -49,7 +49,7 @@ class Controller:
         self.run_config=None
         self.pending_move=None
         self.archived_receipt=False
-        self.thread=None; self.caffeine=None
+        self.thread=None
         self.enabled=False
         self.closing=False
         self.origin=f'http://127.0.0.1:{PORT}'
@@ -108,8 +108,9 @@ class Controller:
     def log(self,message):
         entry={'at':datetime.now(TZ).isoformat(),'message':message}
         with self.lock: self.info['logs']=(self.info['logs']+[entry])[-50:]
-        with (helper.PRIVATE/'activity.jsonl').open('a') as f:
-            os.chmod(f.name,0o600); f.write(json.dumps(entry,ensure_ascii=False)+'\n')
+        with (helper.PRIVATE/'activity.jsonl').open('a',encoding='utf-8') as f:
+            if sys.platform!='win32': os.chmod(f.name,0o600)
+            f.write(json.dumps(entry,ensure_ascii=False)+'\n')
 
     def active(self): return self.thread is not None and self.thread.is_alive()
 
@@ -125,7 +126,7 @@ class Controller:
                     public['original']={k:receipt['original'].get(k) for k in ('city','date','time')}
                 receipt=public
             return {**self.info,'receipt':receipt,'logs':list(self.info['logs']),'running':self.active(),
-                    'today':datetime.now(TZ).date().isoformat(),
+                    'today':datetime.now(TZ).date().isoformat(),'platform':sys.platform,
                     'configured':bool(c),'config':config,'origin':self.origin,'account_id':self.account_id}
 
     def forget(self):
@@ -140,7 +141,7 @@ class Controller:
                     if keys.get_password(helper.SERVICE,c['email']) is not None:
                         keys.delete_password(helper.SERVICE,c['email'])
                 except Exception:
-                    raise RuntimeError('无法访问本机钥匙串。') from None
+                    raise RuntimeError('无法访问 Windows 凭据管理器。' if sys.platform=='win32' else '无法访问本机钥匙串。') from None
             self.enabled=False
             self.stop_event.set()
             self.pending_move=self.run_config=None
@@ -176,7 +177,7 @@ class Controller:
                 if (old and not discovering(old)) or (not defer_match and
                         receipt_owner(dict(email=email,schedule_id=schedule_id))!=owner):
                     raise ValueError('已有预约记录，请先使用原账号核实原申请。')
-            c=json.loads((ROOT/'config.example.json').read_text())
+            c=json.loads((ROOT/'config.example.json').read_text(encoding='utf-8'))
             auto_book=data.get('auto_book',False)
             interval=data.get('interval_seconds',old.get('interval_seconds',900) if same_group else 900)
             if type(detect) is not bool or type(auto_book) is not bool:
@@ -211,7 +212,7 @@ class Controller:
             if not isinstance(password,str) or len(password)>4096: raise ValueError('密码格式不正确。')
             if not password and not same_account:
                 raise ValueError('首次连接或更换账户时，请输入密码。')
-            # Keychain errors can include backend details. Never relay them to the browser.
+            # Credential store errors can include backend details. Never relay them to the browser.
             try:
                 keys=helper.keychain()
                 has_password=bool(password)
@@ -222,9 +223,9 @@ class Controller:
                 else:
                     has_password=bool(keys.get_password(helper.SERVICE,email))
             except Exception:
-                raise RuntimeError('无法访问本机钥匙串。') from None
+                raise RuntimeError('无法访问 Windows 凭据管理器。' if sys.platform=='win32' else '无法访问本机钥匙串。') from None
             if not has_password:
-                raise ValueError('钥匙串中没有这个账户的密码，请重新输入。')
+                raise ValueError(f'{system_support.credentials_label()}中没有这个账户的密码，请重新输入。')
             self.enabled=False
             helper.save('resume.json',{'active':False})
             self.persist()
@@ -282,12 +283,12 @@ class Controller:
             self.thread.start()
 
     def _run(self,c):
-        lock=(helper.PRIVATE/'run.lock').open('a')
+        lock=None
         try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            self.caffeine=subprocess.Popen(['/usr/bin/caffeinate','-i'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            self.log('监控已启动。')
-            self.supervise(c)
+            lock=system_support.lock_file(helper.PRIVATE/'run.lock')
+            with system_support.keep_awake():
+                self.log('监控已启动。')
+                self.supervise(c)
         except BlockingIOError:
             self.update(state='attention',message='已有另一个预约助手在运行，请关闭旧版本后重试。',next_check=None)
         except Stopped:
@@ -299,7 +300,8 @@ class Controller:
             if not discovering(self.run_config) and helper.read('submission.json'):
                 self.update(state='uncertain',message='已有提交记录，结果需要核实。不会重复预约。',receipt=helper.read('submission.json'),next_check=None)
             else:
-                self.update(state='attention',message='无法启动或读取浏览器。请确认 Chrome 已安装、钥匙串已解锁，再重新启动。',next_check=None)
+                store='Windows 凭据管理器可用' if sys.platform=='win32' else '钥匙串已解锁'
+                self.update(state='attention',message=f'无法启动或读取浏览器。请确认 Chrome 已安装、{store}，再重新启动。',next_check=None)
             self.log('运行中断，请查看状态提示。')
         finally:
             try:
@@ -316,9 +318,7 @@ class Controller:
                             self.info['receipt']=original
                     self.persist()
             finally:
-                lock.close()
-                if self.caffeine:
-                    self.caffeine.terminate(); self.caffeine=None
+                if lock: lock.close()
 
     def stop(self):
         with self.lock:
@@ -560,6 +560,8 @@ class Controller:
             self.info.update(receipt=original,state='paused',message='已按你的核实结果解除提交锁。请重新核对预约。')
 
 class Server(ThreadingHTTPServer):
+    # SO_REUSEADDR on Windows also permits other local processes to bind this port.
+    allow_reuse_address=sys.platform!='win32'
     daemon_threads=True
     def __init__(self,address,controller):
         self.ctrl=controller; self.session=secrets.token_urlsafe(32); self.csrf=secrets.token_urlsafe(32)
@@ -595,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/health': return self.respond(200,{'app':'toronto-visa-helper','instance':self.server.instance})
         if self.path=='/':
             if self.headers.get('Sec-Fetch-Site')=='cross-site': return self.respond(403,{'error':'请从本地应用打开。'})
-            html=(ROOT/'web/index.html').read_text().replace('__CSRF__',self.server.csrf)
+            html=(ROOT/'web/index.html').read_text(encoding='utf-8').replace('__CSRF__',self.server.csrf)
             return self.respond(200,html,'text/html; charset=utf-8',cookie=True)
         static={'/'+name:(name,'text/javascript; charset=utf-8')
                 for name in ('app.js','controls.js','effects.js','history.js')}
@@ -656,20 +658,21 @@ class Handler(BaseHTTPRequestHandler):
                         self.server.shutdown()
                     threading.Thread(target=shutdown,daemon=True).start()
         except ValueError as e: return self.respond(400,{'error':str(e)})
-        except Exception: return self.respond(500,{'error':'操作未完成。请检查钥匙串权限或本地环境后重试；密码不会写入日志。'})
+        except Exception:
+            store=' Windows 凭据管理器' if sys.platform=='win32' else '钥匙串'
+            return self.respond(500,{'error':f'操作未完成。请检查{store}权限或本地环境后重试；密码不会写入日志。'})
 
 def local_server(controller):
     try:
         return Server(('127.0.0.1',PORT),controller)
     except OSError as error:
-        if error.errno!=errno.EADDRINUSE: raise
+        if error.errno!=errno.EADDRINUSE and getattr(error,'winerror',None)!=10048: raise
         return Server(('127.0.0.1',PORT+1),controller)
 
 def main():
-    os.umask(0o077); helper.PRIVATE.mkdir(mode=0o700,exist_ok=True); os.chmod(helper.PRIVATE,0o700)
+    os.umask(0o077); helper.ensure_private()
     parser=argparse.ArgumentParser(); parser.add_argument('--open',action='store_true'); args=parser.parse_args()
-    lock=(helper.PRIVATE/'app.lock').open('a')
-    try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    try: lock=system_support.lock_file(helper.PRIVATE/'app.lock')
     except BlockingIOError:
         meta=helper.read('server.json',{})
         port=meta.get('port',PORT)
@@ -684,7 +687,7 @@ def main():
     helper.save('server.json',{'port':server.server_port,'pid':os.getpid(),'instance':server.instance})
     url=server.ctrl.origin+'/'
     if args.open: threading.Timer(.5,lambda:webbrowser.open(url)).start()
-    print(f'本地应用：{url}',flush=True)
+    helper.console(f'Visy: {url}')
     server.ctrl.restore()
     done=threading.Event()
     threading.Thread(target=server.ctrl.watchdog,args=(done,),daemon=True,name='visa-watchdog').start()

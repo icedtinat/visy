@@ -1,0 +1,107 @@
+"""Exercise the OS boundaries with temporary files and stand-ins for system services."""
+import ctypes
+import errno
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, call, patch
+
+import app
+import helper
+import system_support as support
+
+
+class PlatformTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(helper, 'PRIVATE', self.root / 'Visy'))
+
+    def test_native_lock_collision_and_release(self):
+        lock = self.root / 'app.lock'
+        with support.lock_file(lock):
+            with self.assertRaises(BlockingIOError):
+                support.lock_file(lock)
+        with support.lock_file(lock) as stream:
+            self.assertFalse(stream.closed)
+
+    def test_windows_nonblocking_lock_uses_first_byte_and_classifies_only_contention(self):
+        crt = Mock(LK_NBLCK=2)
+        path = self.root / 'run.lock'
+        path.write_bytes(b'stale')
+        with patch.object(sys, 'platform', 'win32'), patch.dict(sys.modules, msvcrt=crt):
+            with support.lock_file(path) as stream:
+                crt.locking.assert_called_once_with(stream.fileno(), 2, 1)
+                self.assertEqual(stream.tell(), 0)
+            crt.locking.side_effect = OSError(errno.EACCES, 'busy')
+            with self.assertRaises(BlockingIOError):
+                support.lock_file(path)
+            crt.locking.side_effect = OSError(errno.EIO, 'disk failure')
+            with self.assertRaises(OSError) as error:
+                support.lock_file(path)
+            self.assertEqual(error.exception.errno, errno.EIO)
+
+    def test_windows_files_and_console_free_logging(self):
+        with patch.object(sys, 'platform', 'win32'), patch.object(sys, 'stdout', None):
+            helper.save('sample.json', {'city': '蒙特利尔'})
+            self.assertEqual(helper.read('sample.json')['city'], '蒙特利尔')
+            helper.event('example', city='魁北克')
+            ctrl = app.Controller()
+            ctrl.log('运行中')
+            self.assertEqual(ctrl.snapshot()['platform'], 'win32')
+            self.assertIn('魁北克', (helper.PRIVATE/'events.jsonl').read_text(encoding='utf-8'))
+            self.assertEqual(json.loads((helper.PRIVATE/'activity.jsonl').read_text(encoding='utf-8'))['message'], '运行中')
+            helper.save('sample.json', {'city': '温哥华'})
+            with self.assertRaises(TypeError):
+                helper.save('sample.json', {'city': object()})
+            self.assertEqual(helper.read('sample.json')['city'], '温哥华')
+            self.assertFalse((helper.PRIVATE/'sample.json.tmp').exists())
+
+    def test_windows_uses_profile_local_data_and_finds_machine_or_user_chrome(self):
+        env = {'LOCALAPPDATA': str(self.root / '本机'), 'ProgramFiles': str(self.root / 'Apps')}
+        with patch.object(sys, 'platform', 'win32'), patch.dict(os.environ, env, clear=True):
+            self.assertEqual(support.private_directory(self.root), self.root/'本机'/'Visy')
+            self.assertIsNone(support.chrome_path())
+            for folder in ('本机', 'Apps'):
+                chrome = self.root / folder / 'Google' / 'Chrome' / 'Application' / 'chrome.exe'
+                chrome.parent.mkdir(parents=True)
+                chrome.touch()
+                self.assertEqual(support.chrome_path(), chrome)
+            os.environ['LOCALAPPDATA'] = 'relative/path'
+            with self.assertRaises(RuntimeError):
+                support.private_directory(self.root)
+
+    def test_windows_backend_is_local_only_and_fails_closed(self):
+        module = Mock()
+        with patch.object(sys, 'platform', 'win32'), patch.dict(sys.modules, {'keyring.backends.Windows': module}):
+            backend = helper.keychain()
+            self.assertIs(backend, module.WinVaultKeyring.return_value)
+            self.assertEqual(backend.persist, 'local machine')
+            module.WinVaultKeyring.side_effect = RuntimeError('fake backend detail')
+            with self.assertRaisesRegex(RuntimeError, 'Windows 凭据管理器') as failure:
+                app.Controller().configure(dict(email='example@example.invalid', detect_only=True,
+                                                password='fake', auto_book=False))
+            self.assertNotIn('fake', str(failure.exception))
+            self.assertFalse((helper.PRIVATE / 'config.json').exists())
+        with patch.object(sys, 'platform', 'unsupported'):
+            with self.assertRaises(helper.Pause):
+                helper.keychain()
+
+    def test_windows_sleep_request_released_even_on_exception(self):
+        dll = Mock()
+        request = dll.kernel32.SetThreadExecutionState
+        request.return_value = 0x80000000
+        with patch.object(sys, 'platform', 'win32'), patch.object(ctypes, 'windll', dll, create=True):
+            with self.assertRaisesRegex(RuntimeError, 'stopped'), support.keep_awake():
+                raise RuntimeError('stopped')
+        self.assertEqual(request.call_args_list, [call(0x80000001), call(0x80000000)])
+
+    def test_disabled_windows_notification_cannot_abort_a_check(self):
+        sound = Mock()
+        sound.MessageBeep.side_effect = RuntimeError('audio disabled')
+        with patch.object(sys, 'platform', 'win32'), patch.object(sys, 'stdout', None), \
+                patch.dict(sys.modules, winsound=sound):
+            helper.notify('请查看预约窗口')
+        sound.MessageBeep.assert_called_once_with(sound.MB_ICONEXCLAMATION)
