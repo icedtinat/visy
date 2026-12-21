@@ -62,9 +62,9 @@
     if(!action)return;
     let originX=0,originY=0,above=false;
     function theme(){
-      const dark=document.documentElement.dataset.theme==='dark';
-      ink=dark?'#98ead3':'#48494b';
-      accent=dark?'#acf6fa':'#28292c';
+      const palette=getComputedStyle(canvas);
+      ink=palette.getPropertyValue('--pixel').trim();
+      accent=palette.getPropertyValue('--spark').trim();
       if(visible&&!document.hidden)draw(0);
     }
     function layout(){
@@ -212,11 +212,15 @@
     const ctx=canvas.getContext('2d');
     if(!ctx)return;
     const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-    let visible=false,frame=0,last=0,columns=[];
+    let visible=false,frame=0,last=0,columns=[],ink;
+    function theme(){
+      ink=getComputedStyle(canvas).getPropertyValue('--pixel').trim();
+      update();
+    }
     function draw(t){
       const h=canvas.height;
       ctx.clearRect(0,0,canvas.width,h);
-      ctx.fillStyle=document.documentElement.dataset.theme==='dark'?'#98ead3':'#48494b';
+      ctx.fillStyle=ink;
       // A rolling edge and a second wave of light cross the fixed square grid.
       for(const {x,base,cells} of columns){
         const crest=h*(base+.13*Math.sin(x*.017-t*.92)+.07*Math.cos(x*.029+t*.64));
@@ -274,7 +278,8 @@
     new ResizeObserver(()=>{canvas.style.width=main.clientWidth+'px'}).observe(main);
     new ResizeObserver(layout).observe(canvas);
     new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;update()}).observe(canvas);
-    new MutationObserver(update).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+    theme();
+    new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
     reduced.addEventListener('change',update);
     document.addEventListener('visibilitychange',update);
   }
