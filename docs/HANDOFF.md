@@ -17,7 +17,7 @@ Run `windows_desktop.py` with Python 3.13 x64, or use `windows\Start Visy.cmd` t
 
 Both use the local dashboard and same-origin loopback API. `127.0.0.1:4173/prototype.html` is an old preview. Check the running app or source dashboard when reviewing changes.
 
-The desktop and source versions use separate Keychain entries and local data. Avoid running both against the same application. Each instance has its own submission records. Keep logs, observation databases, receipts, browser profiles, local paths, real IDs and credentials out of source control, packages and shared screenshots.
+The Mac desktop and source versions use separate Keychain entries and local data. Avoid running both against the same application. Each instance has its own submission records. Keep logs, observation databases, receipts, browser profiles, local paths, real IDs and credentials out of source control, packages and shared screenshots.
 
 ## Workflow
 
@@ -50,7 +50,7 @@ py -3.13 -m venv .build-venv
 .\.build-venv\Scripts\python.exe windows\build.py
 ```
 
-The builder creates a portable `output\Visy-Windows-x64.zip` with the icon, Python runtime, web assets and licenses, plus a SHA-256 file. It extracts the archive and starts Visy against an empty temporary profile. The smoke test requires a working Chrome window and checks that the Playwright driver can start a separate browser. No sign-in is required. CI repeats these checks on a hosted Windows runner when the preview branch is updated. The workflow only uploads a temporary artifact. The executable has no publisher signature.
+The builder creates a portable `output\Visy-0.4.0-Windows-x64.zip` with the icon, Python runtime, web assets and licenses, plus a SHA-256 file. It extracts the archive and starts Visy against an empty temporary profile. The smoke test requires a working Chrome window and checks that the Playwright driver can start a separate browser. No sign-in is required. CI repeats these checks on a hosted Windows runner on manual dispatch or a push to the Windows preview branch. Use the portable ZIP inside the workflow artifact for a release. The executable has no publisher signature.
 
 ## Build the macOS App
 
@@ -60,7 +60,7 @@ Use a clean source checkout on an Apple silicon Mac with the Xcode Command Line 
 sh macos/prepare.sh
 output/build-runtime/bin/python macos/build.py
 output/Visy.app/Contents/MacOS/Visy --smoke-test
-(cd output && shasum -a 256 --check Visy-0.3.0-macOS-arm64.dmg.sha256)
+(cd output && shasum -a 256 --check Visy-0.4.0-macOS-arm64.dmg.sha256)
 ```
 
 The builder generates an app icon from `web/visy.png`, bundles the desktop runtime and local assets, checks the ad-hoc signature and produces a drag-to-install DMG. Test a copy from the mounted disk image before sharing. The smoke test uses temporary storage and does not open an appointment session.
@@ -69,4 +69,4 @@ The builder generates an app icon from `web/visy.png`, bundles the desktop runti
 
 1. Verify the welcome screen, language and theme switching, account connection, first booking, rescheduling, pause, restart, receipt recovery, disconnection and quit using isolated fixtures. Check the app bundle separately from browser tests.
 2. Export reviewed source with `git archive`. Exclude local data, environment files, caches, browser profiles and generated output. Inspect packaged files and include the personal-use license and third-party notices.
-3. Keep the 0.3.0 Apple silicon DMG in private review. It requires macOS 14 or later and has no Developer ID signature or Apple notarization. Users may encounter a launch block on another Mac. Document that limitation and retain the source installation instructions.
+3. Build Windows and Mac packages from the same commit. Update `VERSION` and both download tables together. Check each SHA-256 against the build output, publish the ZIP, DMG and `SHA256SUMS.txt` under the matching tag, then verify both public downloads without a GitHub session. Document the Windows signing and macOS Developer ID and notarization status alongside the source instructions.

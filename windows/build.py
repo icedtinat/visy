@@ -12,13 +12,16 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'output'
-ARCHIVE = 'Visy-Windows-x64.zip'
+VERSION = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
+ARCHIVE = f'Visy-{VERSION}-Windows-x64.zip'
 WEB = ('index.html', 'style.css', 'app.js', 'controls.js', 'effects.js', 'history.js', 'visy.png')
 
 
 def notices(app):
-    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.en.md'):
+    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.en.md', 'VERSION'):
         shutil.copyfile(ROOT / name, app / name)
+    (app / 'docs').mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / 'docs' / 'HANDOFF.md', app / 'docs' / 'HANDOFF.md')
     target = app / 'licenses' / 'runtime'
     target.mkdir(parents=True)
     shutil.copyfile(ROOT / 'licenses' / 'KUBAI-LICENSE.txt', target.parent / 'KUBAI-LICENSE.txt')
@@ -83,7 +86,7 @@ def main():
         result = archive.replace(OUTPUT / ARCHIVE)
         with result.open('rb') as stream:
             digest = file_digest(stream, 'sha256').hexdigest()
-        (OUTPUT / (ARCHIVE + '.sha256')).write_text(f'{digest}  {ARCHIVE}\n', encoding='ascii')
+        (OUTPUT / (ARCHIVE + '.sha256')).write_text(f'{digest}  {ARCHIVE}\n', encoding='ascii', newline='\n')
         print(result, digest)
 
 

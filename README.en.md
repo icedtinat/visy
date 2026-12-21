@@ -2,33 +2,40 @@
 
 [简体中文](README.md) · English
 
-Visy checks for **U.S. B2 visa interviews across Canada** on your Windows PC or Mac. It can book your first appointment or look for an earlier date while you keep your current booking. You control your login without sharing your password with a booking agent.
+Visy checks for U.S. B2 visa interview openings across Canada from your own computer. Book your first interview or look for an earlier date. Your operating system stores your password locally, so you can keep it private from booking agents. Visy is free for personal use.
 
-> **Connecting only checks your status. Once you start auto-booking or authorize a move, Visy can submit a real request for everyone on your application.** Tests use simulated accounts and local pages. Compatibility with the live appointment site remains unverified. Review its rules before use. Availability depends on the consulate.
+## Download Visy 0.4.0
 
-## Run Visy on Windows
+| Direct download | Requirements | After downloading |
+| --- | --- | --- |
+| **[Download for Windows (ZIP)](https://github.com/icedtinat/visy/releases/download/v0.4.0/Visy-0.4.0-Windows-x64.zip)** | Windows 11 x64 | Extract all files and open `Visy.exe` |
+| **[Download for Mac (DMG)](https://github.com/icedtinat/visy/releases/download/v0.4.0/Visy-0.4.0-macOS-arm64.dmg)** | Apple silicon, macOS 14 or later | Open the disk image and drag Visy into Applications |
 
-The preview targets **Windows 11 x64** with Google Chrome installed. The portable build includes Python and runs without administrator access.
+Both versions require [Google Chrome](https://www.google.com/chrome/) and include Python. You can download them without signing in to GitHub.
 
-1. Sign in to GitHub and open [Windows builds](https://github.com/icedtinat/visy/actions?query=branch%3Acodex%2Fwindows-preview). Choose the most recent successful run on `codex/windows-preview` and download `visy-windows-x64` under **Artifacts**. The download expires after 14 days. You can also [run from source](#run-from-source).
-2. Extract the download, then extract **all** of `Visy-Windows-x64.zip`. Keep `_internal` next to `Visy.exe`. To verify the archive, compare the PowerShell output of `Get-FileHash .\Visy-Windows-x64.zip` with the accompanying SHA-256 file.
-3. Double-click `Visy.exe`. The dashboard opens in its own Chrome app window. Connecting an account opens the official website in another window. Minimize Visy to keep monitoring. Select **Stop & Quit** in Visy to exit.
+[Release notes](https://github.com/icedtinat/visy/releases/tag/v0.4.0) · [SHA-256 checksums](https://github.com/icedtinat/visy/releases/download/v0.4.0/SHA256SUMS.txt) · [Run from source](#run-from-source)
 
-The preview is unsigned. If Windows blocks it, keep your security settings enabled and use the source version or wait for a signed build.
+## Installation
 
-## Install on Your Mac
+### Windows
 
-**Test build 0.3.0** requires an Apple silicon Mac running macOS 14 or later. Install Google Chrome in Applications and unlock your login Keychain. The desktop app includes Python and its dependencies, so you can skip Terminal.
+1. Install Chrome. Right-click the downloaded ZIP and select **Extract All**.
+2. Open the extracted `Visy` folder and double-click `Visy.exe`. Keep the `_internal` folder beside it. Use the same executable next time.
+3. Visy opens in a separate Chrome app window. Minimize it to keep monitoring. Closing the main window stops checks.
 
-The Mac test package is for review. If you do not have a copy, [run from source](#run-from-source).
+### Mac
 
-1. Open `Visy-0.3.0-macOS-arm64.dmg` and drag **Visy** into **Applications**.
-2. Eject the disk image. Double-click **Visy** in Applications each time you want to start it.
-3. Visy opens in its own window. When you connect, a separate Chrome window opens the appointment site for verification.
+1. Choose **About This Mac** from the Apple menu to confirm you have an Apple silicon Mac. Install Chrome in **Applications**.
+2. Open the downloaded DMG, drag **Visy** into **Applications**, then eject the disk image.
+3. Launch **Visy** from **Applications**. When connecting your account, allow access to the corresponding login Keychain entry.
 
-This test build has no Apple Developer ID signature or Apple notarization. If macOS blocks it, keep your security settings in place and wait for a signed build or [run from source](#run-from-source).
+> The Windows app is unsigned. The Mac app has an ad hoc signature and has not been signed with an Apple Developer ID or notarized. If your system blocks the app, keep your security settings in place and [run from source](#run-from-source) or wait for a signed build.
+
+To verify a download, run the command for your system in the download folder and compare the result with the matching entry in the checksum file above. Use `Get-FileHash .\Visy-0.4.0-Windows-x64.zip -Algorithm SHA256` in Windows PowerShell or `shasum -a 256 Visy-0.4.0-macOS-arm64.dmg` in macOS Terminal.
 
 ## Get Started in Three Steps
+
+First, complete your application on the official site and check that you can select an interview date. **Connecting only checks your status. Starting auto-booking or authorizing rescheduling can submit a real request for everyone on your application.** Automated release tests use simulated applications. Live compatibility remains unverified. Follow the appointment site's rules. Availability depends on the consulate.
 
 ### 1. Connect Your Account
 
@@ -71,7 +78,7 @@ Keep your computer awake and online with Visy and the appointment window open. Y
 | --- | --- |
 | Appointment window missing | Check that Chrome is installed, your system credential store is available and you are online. Select **View Appointment Window** to look for verification prompts. |
 | Password changed | Stop checks, then use **Settings → Update Account** to enter the new password. |
-| Outdated interface | `127.0.0.1:4173/prototype.html` is an old preview. Open Visy again or use the local address printed by the source version in Terminal. |
+| Windows reports a missing file | Extract the entire ZIP again and keep the `_internal` folder next to `Visy.exe`. |
 
 ## Where Your Data Goes
 
@@ -81,7 +88,7 @@ Keep your computer awake and online with Visy and the appointment window open. Y
 
 ## Run From Source
 
-Desktop users can skip this section. On the [GitHub preview branch](https://github.com/icedtinat/visy/tree/codex/windows-preview), select **Code → Download ZIP** to get the source. Extract it into a private folder with cloud sync turned off.
+Desktop users can skip this section. Download the [Visy 0.4.0 source code](https://github.com/icedtinat/visy/archive/refs/tags/v0.4.0.zip). Extract it into a private folder with cloud sync turned off.
 
 **Windows** users need Chrome and 64-bit Python 3.13 with the `py` launcher. Double-click `windows\Start Visy.cmd`. The first launch creates a virtual environment and downloads dependencies. Keep the command window open. Quit from inside Visy before closing it. To build the portable app, see [build instructions](docs/HANDOFF.md#build-the-windows-app).
 

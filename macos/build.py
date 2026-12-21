@@ -14,7 +14,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'output'
-VERSION = '0.3.0'
+VERSION = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
 DMG = f'Visy-{VERSION}-macOS-arm64.dmg'
 
 

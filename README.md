@@ -1,34 +1,41 @@
-# Visy · 在加拿大预约美国签证面谈
+# Visy · 加拿大美签面谈预约助手
 
 简体中文 · [English](README.en.md)
 
-Visy 在你的 Windows 电脑或 Mac 上定时查看**加拿大各地的美国 B2 签证面谈名额**。你可以预约第一次面谈，也可以保留现有预约，让 Visy 寻找更早的日期。账号和密码由你自己保管，无需交给代办。
+Visy 在你的电脑上定时查看加拿大各地的美国 B2 签证面谈名额，帮你首次预约或改到更早的日期。密码保存在本机的系统凭据存储中，无需交给代办。个人自用免费。
 
-> **连接账号只检查预约状态。启动自动预约或授权改签后，Visy 可以替这份申请中的所有人提交真实请求。** 目前仅用模拟账号和本地页面测试过，尚未用真实账号验证官网兼容性。请先了解官网使用规则。能否约到取决于官网放出的名额。
+## 下载 Visy 0.4.0
 
-## 在 Windows 上使用 Visy
+| 直接下载 | 系统要求 | 下载后怎么做 |
+| --- | --- | --- |
+| **[下载 Windows 版 ZIP](https://github.com/icedtinat/visy/releases/download/v0.4.0/Visy-0.4.0-Windows-x64.zip)** | Windows 11 x64 | 全部解压，双击 `Visy.exe` |
+| **[下载 Mac 版 DMG](https://github.com/icedtinat/visy/releases/download/v0.4.0/Visy-0.4.0-macOS-arm64.dmg)** | Apple 芯片，macOS 14 或更高版本 | 打开磁盘映像，将 Visy 拖进「应用程序」 |
 
-Windows 预览版面向 **Windows 11 x64**。请先安装 Google Chrome。打包版自带 Python，无需管理员权限。
+两个版本都需要 [Google Chrome](https://www.google.com/chrome/)，都已包含 Python。下载无需登录 GitHub。
 
-1. 登录 GitHub，打开 [Windows 构建记录](https://github.com/icedtinat/visy/actions?query=branch%3Acodex%2Fwindows-preview)，选择独立分支 `codex/windows-preview` 上最近一次成功的构建。在 **Artifacts** 下载 `visy-windows-x64`。构建产物保留 14 天，过期后可[从源码启动](#从源码启动)。
-2. 解压下载的文件，再将其中的 `Visy-Windows-x64.zip` **全部解压**到自己的电脑。保留 `Visy.exe` 同级的 `_internal` 文件夹。可用 PowerShell 的 `Get-FileHash .\Visy-Windows-x64.zip` 对照随附的 SHA-256 文件。
-3. 双击 `Visy.exe`。Visy 用独立的 Chrome 窗口显示本地界面，连接账号时会另外打开预约官网。监控时可以最小化，退出请在 Visy 内选择「停止并退出」。
+[版本说明](https://github.com/icedtinat/visy/releases/tag/v0.4.0) · [SHA-256 校验值](https://github.com/icedtinat/visy/releases/download/v0.4.0/SHA256SUMS.txt) · [从源码启动](#从源码启动)
 
-预览版没有代码签名。如系统阻止运行，请保留安全设置，使用源码版或等待签名版。不要把包含账号数据的本地文件夹发给他人。
+## 安装
 
-## 在 Mac 上安装 Visy
+### Windows
 
-**0.3.0 测试版**适用于运行 macOS 14 或更高版本的 Apple 芯片 Mac。请先把 Google Chrome 安装到「应用程序」文件夹，并解锁 macOS 登录钥匙串。桌面版已包含 Python 和运行依赖，无需打开终端。
+1. 安装 Chrome。右键点击下载的 ZIP，选择「全部解压」。
+2. 打开解压后的 `Visy` 文件夹，双击 `Visy.exe`。请把它和 `_internal` 文件夹放在一起。下次直接双击同一个程序即可。
+3. Visy 会在独立的 Chrome 窗口中打开。可以最小化窗口，关闭主窗口会停止监控。
 
-Mac 测试包目前仅供审阅。如没有收到安装包，可[从源码启动](#从源码启动)。
+### Mac
 
-1. 打开收到的安装包 `Visy-0.3.0-macOS-arm64.dmg`，将 **Visy** 拖进「应用程序」。
-2. 推出安装磁盘，打开「应用程序」，双击 **Visy**。以后也从这里启动。
-3. Visy 会打开独立窗口。连接账号时，另一个 Chrome 窗口会打开预约官网，供你完成验证。
+1. 点苹果菜单中的「关于本机」，确认使用的是 Apple 芯片。请将 Chrome 安装在「应用程序」文件夹内。
+2. 双击下载的 DMG，将 **Visy** 拖进「应用程序」，然后推出磁盘映像。
+3. 从「应用程序」打开 **Visy**。连接账号时，请允许 Visy 访问对应的登录钥匙串条目。
 
-这个测试包尚未使用 Apple Developer ID 签名，也未经过 Apple 公证。如果 macOS 阻止打开，请保留系统安全设置，等待签名版本，或参阅下方的[源码启动说明](#从源码启动)。
+> Windows 版没有发布者签名。Mac 版使用临时签名，尚未使用 Apple Developer ID 签名或经过 Apple 公证。如果系统阻止打开，请保留系统安全设置，改用[源码启动](#从源码启动)或等待签名版。
+
+如需校验文件，在下载目录里运行对应命令，核对结果和上方校验文件中同名文件的值。Windows 在 PowerShell 运行 `Get-FileHash .\Visy-0.4.0-Windows-x64.zip -Algorithm SHA256`。Mac 在终端运行 `shasum -a 256 Visy-0.4.0-macOS-arm64.dmg`。
 
 ## 三步开始
+
+请先在预约官网完成申请，确认账号已能选择面谈日期。**连接账号只检查预约状态。启动自动预约或授权改签后，Visy 可以为这份申请中的所有人提交真实请求。** 发布前的自动化测试使用模拟申请，未通过真实预约验证官网兼容性。请遵守官网使用规则，能否约到取决于领馆放出的名额。
 
 ### 1. 连接美签官网账号
 
@@ -71,7 +78,7 @@ Mac 测试包目前仅供审阅。如没有收到安装包，可[从源码启动
 | --- | --- |
 | 官网窗口没打开 | 确认 Chrome 已安装，网络可用，且系统凭据存储可用。点「打开官网窗口」查看是否有待处理的验证。 |
 | 官网密码变了 | 先停止检查，再到「设置」→「更新账号」输入新密码。 |
-| 仍然看到旧界面 | `127.0.0.1:4173/prototype.html` 是旧预览。请重新打开 Visy，或使用源码版终端显示的本机地址。 |
+| Windows 提示找不到文件 | 请重新完整解压 ZIP，保留 `Visy.exe` 旁边的 `_internal` 文件夹。 |
 
 ## 我的数据存在哪里？
 
@@ -81,7 +88,7 @@ Mac 测试包目前仅供审阅。如没有收到安装包，可[从源码启动
 
 ## 从源码启动
 
-已有桌面版可跳过本节。从 [GitHub 预览分支](https://github.com/icedtinat/visy/tree/codex/windows-preview) 选择 **Code → Download ZIP** 获取源码。解压到只有你能访问、未开启云同步的目录。
+已有桌面版可跳过本节。下载 [Visy 0.4.0 源码](https://github.com/icedtinat/visy/archive/refs/tags/v0.4.0.zip)。解压到只有你能访问、未开启云同步的目录。
 
 **Windows** 请安装 64 位 Python 3.13（含 `py` 启动器）和 Chrome，再双击 `windows\Start Visy.cmd`。首次运行需要联网创建本地虚拟环境并安装依赖。使用时请保留命令行窗口，退出时先在 Visy 内停止监控。需要打包时请看[构建说明](docs/HANDOFF.md#build-the-windows-app)。
 
