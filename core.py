@@ -23,8 +23,10 @@ def next_aligned_check(c, now=None, last_request=None):
 def validate(c):
     if c['city'] != 'Toronto' or c['visa_type'] != 'B2':
         raise ValueError('此版本只支持 Toronto / B2。')
-    if not str(c['schedule_id']).isdigit():
-        raise ValueError('预约编号必须为数字。')
+    schedule=str(c.get('schedule_id'))
+    discovering=not schedule and c.get('detect_only') is True and c.get('auto_book') is False
+    if not discovering and not (schedule.isascii() and schedule.isdigit()):
+        raise ValueError('请先连接官网账号，让 Visy 找到你的申请。')
     if date.fromisoformat(c['earliest_date']) > date.fromisoformat(c['latest_date']):
         raise ValueError('日期范围无效。')
     horizon=date.fromisoformat(c.get('observation_latest_date',c['latest_date']))

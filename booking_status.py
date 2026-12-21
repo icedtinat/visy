@@ -14,6 +14,7 @@ class Booking:
 
 
 UNKNOWN = Booking('unknown')
+SCHEDULE = re.compile(r'^/en-ca/niv/schedule/([0-9]+)(?:/|$)')
 MONTH = r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
 DATE = re.compile(rf'\b(?:\d{{4}}-\d\d-\d\d|\d{{1,2}} {MONTH},? \d{{4}}|{MONTH} \d{{1,2}},? \d{{4}})\b', re.I)
 TIME = re.compile(r'\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?(?!\w)', re.I)
@@ -22,6 +23,7 @@ NO_VISIT = re.compile(r'\b(?:no (?:consular )?appointments? (?:is |are |has been
 EXISTING = re.compile(r'\b(?:(?:reschedule|cancel) (?:your |this )?appointments?|current appointment|existing appointment|appointment confirmation|appointment (?:is |has been )?scheduled|successfully scheduled)\b', re.I)
 INTERVIEW = re.compile(r'\bconsular (?:section )?(?:interview|appointment)\b', re.I)
 VISIT_DETAILS = re.compile(r'\b(?:current appointment|existing appointment|appointment confirmation|appointment (?:is |has been )?scheduled|successfully (?:re)?scheduled)\b', re.I)
+UNCLEAR = re.compile(r'\b(?:appointment (?:cancelled|canceled)|verification required|access denied|verify you are human)\b', re.I)
 
 
 def _parse(value, formats):
@@ -37,7 +39,7 @@ def classify(text, initial_action=False):
     text = ' '.join(text.split())
     absent = NO_VISIT.search(text)
     other = NO_VISIT.sub(' ', text)
-    if re.search(r'\b(?:appointment (?:cancelled|canceled)|verification required|access denied|verify you are human)\b', text, re.I):
+    if UNCLEAR.search(text):
         return UNKNOWN
     marker = INTERVIEW.search(other)
     # A "Reschedule Appointment" control indicates an existing booking, but dates
@@ -73,6 +75,30 @@ def on_calendar(page, schedule_id):
             url.path.rstrip('/') == f'/en-ca/niv/schedule/{schedule_id}/appointment')
 
 
+def discover(page):
+    """Return the open application and distinct visible choices, never page text or action URLs."""
+    url = urlsplit(page.url)
+    route = SCHEDULE.match(url.path)
+    if (url.scheme != 'https' or url.netloc != 'ais.usvisa-info.com' or
+            not (route or url.path.rstrip('/') in ('/en-ca/niv', '/en-ca/niv/groups'))):
+        return None, frozenset()
+    paths = page.locator('a[href]:visible').evaluate_all("""links => links
+        .filter(a => a.origin === location.origin && !a.username && !a.password &&
+                     !a.closest('[aria-hidden="true"]') && a.checkVisibility({opacityProperty: true}))
+        .map(a => [a.pathname, a.closest('[data-schedule-id]')?.dataset.scheduleId])""")
+    if urlsplit(page.url) != url:
+        return None, frozenset()
+    current = route[1] if route else None
+    choices = {current} if current else set()
+    for path, card in paths:
+        match = SCHEDULE.match(path)
+        if match:
+            if card and card != match[1]:
+                return None, frozenset()
+            choices.add(match[1])
+    return current, frozenset(choices)
+
+
 CHANGE_ACTION = re.compile(r'^(?:Reschedule|Cancel) (?:your |this )?appointments?$', re.I)
 
 
@@ -80,6 +106,26 @@ def has_change_action(scope):
     # An input's value and an icon's accessible label are absent from innerText.
     return any(action.is_visible() for role in ('button', 'link')
                for action in scope.get_by_role(role, name=CHANGE_ACTION).all())
+
+
+# Preserve word boundaries between adjacent status labels and inline controls.
+VISIBLE_TEXT = """body => {
+    const texts = [], walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode()); ) {
+        const parent = node.parentElement;
+        if (!node.data.trim() || parent.closest('select, script, style, #ui-datepicker-div')) continue;
+        if (parent.getClientRects().length && getComputedStyle(parent).visibility === 'visible')
+            texts.push(node.data);
+    }
+    return texts.join(' ');
+}"""
+
+
+def links_only(page):
+    """A directory can lead to a calendar, but must not hide conflicting status evidence."""
+    text = ' '.join(page.locator('body').evaluate(VISIBLE_TEXT).split())
+    return not (any(marker.search(text) for marker in (NO_VISIT, EXISTING, INTERVIEW, UNCLEAR))
+                or has_change_action(page))
 
 
 def detect(page, schedule_id):
@@ -90,7 +136,7 @@ def detect(page, schedule_id):
     url = urlsplit(page.url)
     if url.scheme != 'https' or url.netloc != 'ais.usvisa-info.com':
         return UNKNOWN
-    route = re.match(r'^/en-ca/niv/schedule/([0-9]+)(?:/|$)',url.path)
+    route = SCHEDULE.match(url.path)
     if route:
         if route[1] != schedule_id:
             return UNKNOWN
@@ -100,32 +146,35 @@ def detect(page, schedule_id):
                    page.locator('#appointments_consulate_appointment_date').is_visible() and
                    primary.count() == 1 and primary.is_visible())
         # Never borrow a time/city from the available options or dates from the picker.
-        body = page.locator('body').evaluate("""body => {
-            const texts = [], walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-            for (let node; (node = walker.nextNode()); ) {
-                const parent = node.parentElement;
-                if (!node.data.trim() || parent.closest('select, script, style, #ui-datepicker-div')) continue;
-                if (parent.getClientRects().length && getComputedStyle(parent).visibility === 'visible')
-                    texts.push(node.data);
-            }
-            return texts.join(' ');
-        }""")
+        body = page.locator('body').evaluate(VISIBLE_TEXT)
         if has_change_action(page):
             body += '\nReschedule Appointment'
         result = classify(body, initial)
     else:
         # On an account page use the nearest visible card with an exact, same-origin group link.
-        cards = page.locator('a[href*="/schedule/"]:visible').evaluate_all(r"""(links, id) => {
+        card = page.locator('a[href]:visible').evaluate_all(r"""(links, id) => {
             const matches = new Set();
+            const path = '/en-ca/niv/schedule/'+id;
+            const belongs = a => a.origin === location.origin && !a.username && !a.password &&
+                (a.pathname === path || a.pathname.startsWith(path+'/'));
             for (const a of links) {
-                if (a.origin !== location.origin || !a.pathname.startsWith('/en-ca/niv/schedule/'+id+'/')) continue;
+                if (!belongs(a)) continue;
                 const card = a.closest('article,tr,[data-schedule-id],.application-group,.card,section,li');
                 if (!card || (card.dataset.scheduleId && card.dataset.scheduleId !== id)) return [];
-                if (links.some(other => card.contains(other) &&
-                    (other.origin !== a.origin || !other.pathname.startsWith('/en-ca/niv/schedule/'+id+'/')))) return [];
+                if (links.some(other => card.contains(other) && other.pathname?.includes('/schedule/') &&
+                    !belongs(other))) return [];
                 matches.add(card);
             }
-            return matches.size === 1 ? [[...matches][0].innerText] : [];
+            if (matches.size !== 1) return [];
+            const [selected] = matches;
+            const actions = [...selected.querySelectorAll('a, button, input[type=submit], [role=button], [role=link]')]
+                .filter(a => a.checkVisibility({opacityProperty: true, visibilityProperty: true}))
+                .map(a => a.getAttribute('aria-label') || a.value || a.innerText || '');
+            return [(""" + VISIBLE_TEXT + """)(selected), ...actions];
         }""",schedule_id)
-        result = classify(cards[0]) if len(cards) == 1 else UNKNOWN
+        if not card:
+            return UNKNOWN
+        if any(CHANGE_ACTION.fullmatch(name.strip()) for name in card[1:]):
+            card[0] += '\nReschedule Appointment'
+        result = classify(card[0])
     return result if urlsplit(page.url) == url else UNKNOWN

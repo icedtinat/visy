@@ -32,9 +32,10 @@ Your browser should open the local dashboard. If it doesn't, copy the full `http
 
 ### 1. Connect Your Account
 
-Sign in to the appointment website and open your application group. Find the digits after `/schedule/` in the address bar and check everyone in the group. In Visy, select **Connect Account**, enter your email, password and schedule ID, then select **Connect & Check**. This step only checks your appointment status.
+In Visy, select **Connect Account**, enter the email and password you use on the appointment website, then select **Connect & Check**. After sign-in, Visy finds your application and checks for an existing interview. This step won't book or change an appointment.
 
-If the site asks you to complete a CAPTCHA or acknowledge a sign-in statement, use the website window Visy opened. If you've read the statement and enabled automatic acknowledgment, Visy can check the box only when the wording matches.
+- **If the site asks for verification**, complete it in the appointment window Visy opened. You can acknowledge the sign-in statement yourself. If you've read it and authorized automatic acknowledgment, Visy checks the box only when the wording matches.
+- **If you have several applications or Visy can't find yours**, open the one you want in the appointment window. Check everyone listed on the application, then return to Visy and select Continue. Visy will use the same application for future checks.
 
 ### 2. Choose Your Dates and Check Interval
 
@@ -56,8 +57,8 @@ Keep your Mac awake and online. Leave Terminal and the appointment window open. 
 ## Where Your Data Goes
 
 - Visy stores your password in macOS Keychain. When signing in or renewing a session, the local browser submits your credentials to the appointment website at `ais.usvisa-info.com`. Visy has no cloud service that receives your account or password.
-- Your email, schedule ID, preferences, logs, date history and submission receipts live in the project's `.private/` folder. Some files are readable as plain text. Keep this folder out of sync services and shared archives. Avoid sharing a copy of the project folder after use.
-- Disconnecting in Settings removes the corresponding Keychain password, account settings, activity logs and date history. Visy keeps submission receipts to prevent duplicate requests. If a receipt exists, reconnect with the same account and application group. Any exported CSV files remain under your control.
+- Your email, the application ID Visy finds automatically, preferences, logs, date history and submission receipts live in the project's `.private/` folder. Some files are readable as plain text. Keep this folder out of sync services and shared archives. Avoid sharing a copy of the project folder after use.
+- To switch applications, select **Disconnect Account** in **Settings**, then reconnect. Disconnecting removes the corresponding Keychain password, account settings, activity logs and date history. Visy keeps submission receipts to prevent duplicate requests. If a receipt exists, you must reconnect with the original account and application. Keep any exported CSV files private.
 
 ## License
 

@@ -55,6 +55,104 @@ class ConnectionTests(unittest.TestCase):
             browser.close.assert_called_once()
         return self.ctrl.snapshot()
 
+    def start_discovery(self, **overrides):
+        credentials = {k: v for k, v in self.account.items() if k != 'schedule_id'}
+        token = self.ctrl.configure(dict(credentials, **overrides))
+        with patch('app.threading.Thread'):
+            self.ctrl.start(dict(account_id=token))
+        self.ctrl.thread = None
+        return token
+
+    def test_discovery_is_read_only_and_pins_one_application(self):
+        token = self.start_discovery(auto_book=True)
+        pending = helper.read('config.json')
+        self.assertEqual(pending['schedule_id'], '')
+        self.assertTrue(pending['detect_only'])
+        self.assertFalse(pending['auto_book'])
+        self.ctrl.update(state='attention', discovery='multiple')
+        for invalid in (None, 123, '', '１２３', '123/appointment'):
+            with self.assertRaises(ValueError):
+                self.ctrl.bind_schedule(invalid)
+        self.assertEqual(helper.read('config.json'), pending)
+        bound = self.ctrl.bind_schedule('000123')
+        self.assertEqual(bound, dict(pending, schedule_id='000123'))
+        self.assertEqual(self.ctrl.run_config, bound)
+        self.assertEqual(helper.read('config.json'), bound)
+        snapshot = self.ctrl.snapshot()
+        self.assertIsNone(snapshot['discovery'])
+        self.assertNotEqual(token, snapshot['account_id'])
+        self.assertNotIn('000123', json.dumps(snapshot))
+        with self.assertRaises(ValueError):
+            self.ctrl.bind_schedule('000456')
+        with self.assertRaises(ValueError):
+            self.ctrl.start({'account_id': token})
+        self.ctrl.stop()
+        day = self.today.isoformat()
+        self.ctrl.configure(dict(email=self.account['email'], auto_book=True,
+                                 earliest_date=day, latest_date=day, observation_latest_date=day))
+        self.assertEqual(helper.read('config.json')['schedule_id'], '000123')
+
+    def test_unidentified_application_cannot_start_booking_or_offer_change(self):
+        self.start_discovery()
+        day = self.today.isoformat()
+        self.ctrl.update(state='existing', can_reschedule=True,
+                         current_visit=dict(city='Toronto', date=day, time='12:00'))
+        self.assertFalse(self.ctrl.snapshot()['can_reschedule'])
+        self.ctrl.stop()
+        for auto in (True, False):
+            with self.assertRaises(ValueError):
+                self.ctrl.configure(dict(email=self.account['email'], detect_only=False,
+                                         auto_book=auto, earliest_date=day, latest_date=day,
+                                         observation_latest_date=day))
+        self.assertFalse(helper.read('config.json')['auto_book'])
+        with self.assertRaises(engine.Stopped):
+            self.ctrl.bind_schedule('000123')
+        self.start_discovery()
+        replacement = dict(helper.read('config.json'), email='other@example.invalid')
+        helper.save('config.json', replacement)
+        with self.assertRaises(engine.Stopped):
+            self.ctrl.bind_schedule('000123')
+        self.assertEqual(helper.read('config.json'), replacement)
+
+    def test_discovery_recovery_does_not_select_another_application(self):
+        self.start_discovery()
+        pending = self.ctrl.run_config.copy()
+        calls = []
+        def run():
+            if not calls:
+                calls.append(self.ctrl.bind_schedule('000123'))
+                raise RuntimeError('Browser closed')
+            self.ctrl.update(state='unbooked')
+        with patch('app.Worker') as worker, patch.object(self.ctrl, 'recovery_wait'):
+            worker.return_value.run.side_effect = run
+            self.ctrl.supervise(pending)
+        self.assertEqual([call.args[1] for call in worker.call_args_list], [pending, calls[0]])
+
+    def test_disconnected_receipt_only_returns_after_matching_discovery(self):
+        self.ctrl.configure(self.account)
+        receipt = dict(status='submitting', date='2030-01-01')
+        helper.save('submission.json', receipt)
+        self.ctrl.forget()
+        owner = helper.read('receipt_owner.json')
+        self.start_discovery(email='other@example.invalid')
+        with self.assertRaises(ValueError):
+            self.ctrl.bind_schedule('000123')
+        self.ctrl.stop()
+        for ctrl in (self.ctrl, app.Controller()):
+            self.assertIsNone(ctrl.snapshot()['receipt'])
+            with self.assertRaises(ValueError):
+                ctrl.clear_rejected(dict(confirmed_not_booked=True))
+        self.ctrl.forget()
+        self.assertEqual(helper.read('receipt_owner.json'), owner)
+        self.start_discovery()
+        with self.assertRaises(ValueError):
+            self.ctrl.bind_schedule('000456')
+        self.assertEqual(helper.read('config.json')['schedule_id'], '')
+        self.assertIsNone(self.ctrl.snapshot()['receipt'])
+        self.ctrl.bind_schedule('000123')
+        self.assertEqual(self.ctrl.snapshot()['receipt'], receipt)
+        self.assertEqual(helper.read('submission.json'), receipt)
+
     def test_first_connection_has_no_dates_and_ends_without_booking(self):
         self.assertFalse(self.ctrl.snapshot()['configured'])
         self.account['auto_book'] = True  # Even conflicting input must be read-only.

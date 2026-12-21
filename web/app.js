@@ -84,17 +84,40 @@ async function api(path, data, retry = true) {
 }
 
 function clearSecrets() {
-  $('password').value = $('schedule-id').value = '';
+  $('password').value = '';
+  for (const id of ['email','password']) {
+    show(id + '-error', false);
+    $(id).removeAttribute('aria-invalid');
+  }
 }
 window.addEventListener('pagehide', clearSecrets);
+function validateLoginField(id) {
+  const field = $(id);
+  const valid = field.validity.valid;
+  const message = id === 'email' ? t('请填写有效的官网登录邮箱。','Enter a valid sign-in email address.') :
+    t('请输入预约官网的账号密码。','Enter your password for the appointment website.');
+  field.setAttribute('aria-invalid', String(!valid));
+  set(id + '-error', valid ? '' : message);
+  show(id + '-error', !valid);
+  return valid;
+}
 function accountHints() {
   const same = current.configured && $('email').value.trim() === current.config.email;
-  $('password').required = $('schedule-id').required = !same;
+  $('password').required = !same;
+  for (const id of ['email','password']) {
+    if (!$(id + '-error').hidden) validateLoginField(id);
+  }
   set('account-title', current.configured ? t('更新美签官网账号','Update Your U.S. Visa Account') : t('连接你的美签官网账号','Connect Your U.S. Visa Account'));
-  set('password-hint', same ? t('密码和申请组编号留空时沿用本机记录。','Leave the password and group ID blank to reuse the saved values.') :
+  set('password-hint', same ? t('留空即可继续使用本机钥匙串里的密码。','Leave blank to use your password from Keychain.') :
     t('保存到本机钥匙串，用于在官网重新登录。','Saved to Keychain for signing in again on the official site.'));
 }
-$('email').oninput = () => { clearSecrets(); $('auto-ack').checked = false; accountHints(); };
+$('email').oninput = () => {
+  $('auto-ack').checked = false;
+  accountHints();
+};
+$('password').oninput = () => {
+  if (!$('password-error').hidden) validateLoginField('password');
+};
 
 function monthView(today) {
   const [year, month, day] = today.split('-').map(Number);
@@ -239,13 +262,13 @@ function startReview(move) {
     [t('观测截止日期','Check Dates Through'), dates.observation_latest_date],
     [t('检查间隔','Check Interval'), dates.interval_seconds / 60 + t(' 分钟',' min')]);
   review(move ? 'reschedule' : 'book', move ? t('找到更早的面谈时间，就自动改签吗？','Move Your Interview If An Earlier Date Opens?') : t('这些日期都方便去美签面谈吗？','Do These U.S. Visa Interview Dates Work For You?'),
-    move ? t('授权后，会为当前申请组自动改签到范围内最早可用的时间。不会先取消原预约。暂停或退出后需重新授权。','Approve an automatic move to the earliest opening in range for this group. Your original booking is never cancelled first. Pausing or quitting ends this approval.') :
-      t('启动后，会为当前申请组自动提交范围内最早可用的面签时间。请确保组内所有人都能前往。','Starting allows automatic booking of the earliest opening in range for your group. Check that everyone can attend.'),
+    move ? t('授权后，会为这份申请中的所有人尝试改到范围内最早可用的时间。不会先取消原预约。暂停或退出后需重新授权。','Approve an automatic move to the earliest opening in range for this group. Your original booking is never cancelled first. Pausing or quitting ends this approval.') :
+      t('启动后，会自动尝试预约范围内最早的面签时间。请确保这份申请中的所有人都能前往。','Starting allows automatic booking of the earliest opening in range for your group. Check that everyone can attend.'),
     move ? t('授权并启动','Authorize & Start') : t('启动自动预约','Start Auto-Booking'), rows, dates);
 }
 
 $('forget').onclick = () => review('forget', t('断开账号？','Disconnect Account?'),
-  t('会移除钥匙串里的密码、本机账号设置和日期记录。为避免重复提交，已有提交回执会保留，需用原账号和申请组核实。','This removes the password from Keychain, local settings and date history. Submission receipts are retained to prevent duplicate bookings. Reconnect the original account and group to verify them.'),
+  t('会移除钥匙串里的密码、本机账号设置和日期记录。为避免重复提交，已有提交回执会保留，需用原账号核对原申请。','This removes the password from Keychain, local settings and date history. Submission receipts are retained to prevent duplicate bookings. Reconnect the original account and group to verify them.'),
   t('断开账号','Disconnect'));
 document.querySelectorAll('[data-quit]').forEach(el => el.onclick = () => review('quit',
   t('退出应用？','Quit The App?'), t('本机服务会停止，无法继续检查名额。改签需要重新授权。','This stops local checks. You will need to authorize rescheduling again.'),
@@ -264,11 +287,13 @@ $('confirm').onclick = () => {
 $('preferences').onsubmit = event => event.preventDefault();
 $('account-form').onsubmit = event => {
   event.preventDefault();
-  if (busy || current.running) return;
-  const data = {email:$('email').value.trim(), password:$('password').value, schedule_id:$('schedule-id').value.trim(),
+  if (busy || !current || current.running || !$('offline').hidden) return;
+  accountHints();
+  const invalid = ['email','password'].filter(id => !validateLoginField(id));
+  if (invalid.length) { $(invalid[0]).focus(); return; }
+  const data = {email:$('email').value.trim(), password:$('password').value,
     auto_login_ack:$('auto-ack').checked, auto_book:false, detect_only:true,
     interval_seconds:current.config.interval_seconds || 900};
-  clearSecrets();
   configure(data);
 };
 
@@ -279,12 +304,14 @@ function dashboardTitle(s, canMove, ready, moving, changed) {
       return changed ? t('你的美签面谈已经改到更早的日期了','Your U.S. Visa Interview Has Moved Up')
         : t('你的美签面谈约好了','Your U.S. Visa Interview Is Booked');
     case 'existing':
-      return canMove ? t('想把美签面谈改到更早的一天？','Want An Earlier U.S. Visa Interview?')
+      return canMove ? t('美签面签改期','Reschedule Your U.S. Visa Interview')
         : t('先核对已有的美签面谈预约','Check Your Existing U.S. Visa Interview');
     case 'attention':
+      if (s.discovery === 'multiple') return t('请选择要办理的美签申请','Choose Your Visa Application');
+      if (s.discovery === 'missing') return t('请在官网打开你的美签申请','Open Your Visa Application');
       return t('需要你到美签官网确认一下','Check Your Account On The Visa Website');
     case 'uncertain':
-      return t('美签面谈约好了吗？请先到官网核实','Check Whether Your Interview Was Booked');
+      return t('美签预约结果待核实','Verify Your Interview Booking');
     case 'verifying':
       return t('正在向官网核实面谈预约结果','Checking Your Booking With The Visa Website');
     case 'booking':
@@ -295,10 +322,10 @@ function dashboardTitle(s, canMove, ready, moving, changed) {
     case 'reconnecting':
       return t('正在登录你的美签官网账号','Signing In To Your U.S. Visa Account');
     case 'paused':
-      return s.config.detect_only ? t('再看一下你的美签面谈预约','Recheck Your U.S. Visa Interview')
-        : t('准备好继续找美签面谈空位了吗？','Ready To Look For Interviews Again?');
+      return s.config.detect_only ? t('核对美签面谈预约','Check Your U.S. Visa Interview')
+        : t('美签面签预约','U.S. Visa Interview Booking');
   }
-  if (ready) return t('你哪几天方便参加美签面谈？','When Can You Attend Your U.S. Visa Interview?');
+  if (ready) return t('美签面签预约','U.S. Visa Interview Booking');
   if (moving) return t('正在帮你找更早的美签面谈时间','Looking For An Earlier U.S. Visa Interview');
   if (!s.running || s.config.detect_only) return t('查看你的美签面谈预约','Check Your U.S. Visa Interview Status');
   return t('正在帮你找合适的美签面谈时间','Looking For A U.S. Visa Interview That Fits');
@@ -333,7 +360,7 @@ function homeState(s) {
   const phase = {
     connecting:t('正在核对预约状态','Checking Account'), checking:t('正在查看可约日期','Checking For Openings'),
     scheduled:t('已安排检查','Check Scheduled'), monitoring:t('监控中','Monitoring'),
-    reconnecting:t('正在重新登录','Signing In Again'), recovering:t('正在恢复监控','Restoring Session'),
+    reconnecting:t('正在登录官网','Signing In'), recovering:t('正在恢复监控','Restoring Session'),
     retrying:t('稍后重试','Retrying'), backoff:t('等待重试','Waiting To Retry'),
     attention:t('需要你处理','Action Needed'), uncertain:t('预约结果待核实','Result Unclear'),
     verifying:t('正在核实结果','Verifying Result'), booking:s.rescheduling ? t('正在改签','Rescheduling') : t('正在预约','Booking'),
@@ -350,7 +377,7 @@ function homeState(s) {
     key = canMove ? 'move' : 'book';
     label = canMove ? t('启动自动改签','Start Auto-Rescheduling') : t('启动自动预约','Start Auto-Booking');
     detail = canMove ? t('选好你能去的日期。授权后，Visy 会尝试改到这段时间里最早的空位，不会先取消原预约。','Choose your dates. Once authorized, Visy will try the earliest opening without cancelling your original booking first.') :
-      t('选好日期和检查间隔。启动后，Visy 会尝试为整个申请组预约这段时间里最早的空位。','Choose the days you can attend. Once started, the earliest opening in range will be requested automatically.');
+      t('选好日期和检查间隔。启动后，Visy 会尝试为所有申请人预约范围内最早的空位。','Choose the days you can attend. Once started, the earliest opening in range will be requested automatically.');
     if (canMove) secondaries.push(['focus',focus],['stop',t('保留原预约并关闭窗口','Keep Appointment And Close Window')]);
   } else if (existing) {
     detail = t(s.message || '原预约已保留，请在官网核对。','The original appointment is unchanged. Check the location, date and time on the official site.');
@@ -373,12 +400,18 @@ function homeState(s) {
       secondaries.push(['resolve',t('确认未成功，解除提交锁','Unlock After Checking')]);
     }
   } else if (state === 'attention') {
-    detail = t(s.message || '请在官网窗口核对登录和预约状态。', !s.running ?
+    detail = s.discovery === 'multiple' ?
+      t('这个账号下有多份申请。请在官网窗口打开要办理的那份，再回到这里点「继续」。',
+        'This account has several applications. Open the one you want in the official window, then return here and select Continue.') :
+      s.discovery === 'missing' ?
+      t('还没找到可以办理的申请。请在官网窗口完成登录，打开对应的申请，再回到这里点「继续」。',
+        'No application found yet. Finish signing in and open your application in the official window, then return here and select Continue.') :
+      t(s.message || '请在官网窗口核对登录和预约状态。', !s.running ?
       'Check your browser, credentials and Keychain, then reconnect.' :
       'Open the appointment window. Check sign-in, verification prompts and appointment details before continuing.');
     if (s.running) {
       key = 'focus'; label = focus;
-      secondaries.push(['resume',t('已处理，继续','Done, Continue')],['stop',pause]);
+      secondaries.push(['resume',s.discovery ? t('继续','Continue') : t('已处理，继续','Done, Continue')],['stop',s.discovery ? t('停止检查','Stop Checking') : pause]);
     } else if (!c.detect_only && !s.receipt) {
       key = 'redetect'; label = verify;
     }
@@ -386,7 +419,7 @@ function homeState(s) {
     key = null;
     detail = t('正在提交并核实结果，请保持官网窗口打开。','Leave the appointment window open while your submission is verified.');
   } else if (s.running && c.detect_only && !s.rescheduling) {
-    detail = t('正在查看申请组的预约状态。这一步不会提交预约。','Checking your application group. No appointment is submitted during this step.');
+    detail = t('正在查找你的申请并核对预约状态。这一步不会预约或改签。','Finding your application and checking its status. This won’t book or change an appointment.');
     label = t('停止检查','Stop Checking');
   } else if (!s.running && c.detect_only) {
     detail = t('请重新核对官网状态。改签需要重新授权。','Check your status again. Rescheduling requires fresh approval.');
@@ -443,7 +476,7 @@ function render(s, force = false) {
   const accountChanged = !previous || previous.configured !== s.configured ||
     previous.account_id !== s.account_id || previous.config.email !== s.config.email;
   const nextKey = JSON.stringify([s.state, s.config, s.running, s.approval_id, s.current_visit, s.receipt,
-    s.rescheduling, s.message, s.today, s.account_id, s.last_check, s.next_check]);
+    s.rescheduling, s.message, s.discovery, s.today, s.account_id, s.last_check, s.next_check]);
   current = s;
   if (!force && pageKey === nextKey) { tick(); return; }
   if (pending && pending.key !== nextKey && $('review').open) {
@@ -503,11 +536,16 @@ async function action(name, data) {
   busy = true;
   warn('');
   $('connect').disabled = $('monitor').disabled = true;
+  if (name === 'config' && page === 'account') {
+    $('connect').setAttribute('aria-busy','true');
+    $('connect').firstElementChild.textContent = t('正在连接…','Connecting…');
+  }
   let error = '';
   try {
     await refreshing;
     const result = await api(name, data);
     if (name === 'config') {
+      clearSecrets();
       await api('start', {account_id:result.account_id});
     } else if (name === 'stop') {
       waitingForStop = true;
@@ -521,6 +559,8 @@ async function action(name, data) {
   } finally {
     busy = false;
     $('connect').disabled = false;
+    $('connect').removeAttribute('aria-busy');
+    $('connect').firstElementChild.textContent = t('连接并检查','Connect & Check');
     $('monitor').disabled = waitingForStop;
     await refresh();
     if (error) warn(error);

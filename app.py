@@ -30,6 +30,9 @@ def receipt_owner(config):
     identity=[config['email'].casefold(),str(config['schedule_id'])]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
+def discovering(config):
+    return bool(config and config.get('detect_only') is True and not config.get('schedule_id'))
+
 def validate_config(c):
     if c.get('detect_only') is True and c['auto_book'] is False and not any(c.get(k) for k in DATE_FIELDS):
         # Only validate non-date fields for read-only login. No default dates are saved.
@@ -57,13 +60,16 @@ class Controller:
     def reset_status(self):
         self.account_id=secrets.token_urlsafe(24)
         self.alert_times.clear()
-        receipt=helper.read('submission.json') if helper.read('config.json') else None
+        config=helper.read('config.json')
+        receipt=helper.read('submission.json') if config and not discovering(config) else None
         self.info={'state':'idle','message':'连接账户后即可开始监控。','next_check':None,'last_check':None,'receipt':receipt,'logs':[]}
         if self.info['receipt']:
             self.info.update(state='success' if self.info['receipt'].get('status')=='confirmed' else 'uncertain',message='发现已保存的预约记录。启动后仅核实结果，不会重复提交。')
 
     def update(self,**kw):
         with self.lock:
+            if 'state' in kw:
+                kw.setdefault('discovery',None)
             if kw.get('state')=='existing':
                 self._offer_reschedule(kw)
             elif 'state' in kw:
@@ -111,7 +117,7 @@ class Controller:
         with self.lock:
             c=helper.read('config.json',{})
             config={k:c.get(k) for k in ('email',*DATE_FIELDS,'interval_seconds','auto_login_ack','auto_book','detect_only')}
-            receipt=self.info.get('receipt')
+            receipt=None if discovering(c) else self.info.get('receipt')
             if receipt:
                 fields=('status','city','date','time','operation','at','confirmed_at')
                 public={k:receipt[k] for k in fields if k in receipt}
@@ -127,7 +133,7 @@ class Controller:
             if self.active(): raise ValueError('请先停止监控。')
             c=helper.read('config.json')
             if c:
-                if helper.read('submission.json'):
+                if c.get('schedule_id') and helper.read('submission.json'):
                     helper.save('receipt_owner.json',receipt_owner(c))
                 try:
                     keys=helper.keychain()
@@ -161,14 +167,16 @@ class Controller:
             schedule_id=str(data.get('schedule_id','')).strip()
             if not schedule_id and same_account:
                 schedule_id=str(old.get('schedule_id','')).strip()
-            if not schedule_id.isascii() or not schedule_id.isdigit():
-                raise ValueError('请填写预约官网上的申请组编号，仅输入数字。')
-            same_group=same_account and schedule_id==str(old.get('schedule_id'))
-            if helper.read('submission.json') and not same_group and (old or
-                    receipt_owner(dict(email=email,schedule_id=schedule_id))!=helper.read('receipt_owner.json')):
-                raise ValueError('已有预约记录，请先使用原账号和申请组核实。')
-            c=json.loads((ROOT/'config.example.json').read_text())
             detect=data.get('detect_only',False)
+            same_group=same_account and schedule_id==str(old.get('schedule_id'))
+            if helper.read('submission.json') and not same_group:
+                owner=helper.read('receipt_owner.json')
+                # Reconnecting a disconnected account can only discover the original application.
+                defer_match=not schedule_id and detect is True and owner
+                if (old and not discovering(old)) or (not defer_match and
+                        receipt_owner(dict(email=email,schedule_id=schedule_id))!=owner):
+                    raise ValueError('已有预约记录，请先使用原账号核实原申请。')
+            c=json.loads((ROOT/'config.example.json').read_text())
             auto_book=data.get('auto_book',False)
             interval=data.get('interval_seconds',old.get('interval_seconds',900) if same_group else 900)
             if type(detect) is not bool or type(auto_book) is not bool:
@@ -212,13 +220,34 @@ class Controller:
                 self.account_id=secrets.token_urlsafe(24)
             else:
                 self.reset_status()
-            self.info.update(current_visit=None,last_earlier_date=None,next_check=None,
+            self.info.update(current_visit=None,last_earlier_date=None,next_check=None,discovery=None,
                              approval_id=None,can_reschedule=False,rescheduling=False)
             if not self.info.get('receipt'):
                 self.info.update(state='idle',message='账户已保存到本机。')
             self.persist()
             self.log('账户与预约偏好已保存。')
             return self.account_id
+
+    def bind_schedule(self,schedule_id):
+        """Pin a discovered application once, before checking appointments or saved receipts."""
+        with self.lock:
+            config=helper.read('config.json')
+            if (self.stop_event.is_set() or not self.enabled or self.closing
+                    or self.pending_move or config!=self.run_config):
+                raise Stopped()
+            if (not discovering(config) or config.get('auto_book') is not False
+                    or not isinstance(schedule_id,str) or not schedule_id.isascii() or not schedule_id.isdigit()):
+                raise ValueError('请重新连接官网账号，核对申请。')
+            bound=dict(config,schedule_id=schedule_id)
+            validate_config(bound)
+            record=helper.read('submission.json')
+            if record and receipt_owner(bound)!=helper.read('receipt_owner.json'):
+                raise ValueError('这份申请与本机的预约记录不符。请用原账号打开原申请。')
+            helper.save('config.json',bound)
+            self.run_config=bound.copy()
+            self.account_id=secrets.token_urlsafe(24)
+            self.info.update(receipt=record,discovery=None)
+            return bound
 
     def start(self,data=None):
         with self.lock:
@@ -254,7 +283,7 @@ class Controller:
                     self.info.update(state='paused',message='监控已暂停。',next_check=None)
             self.log('监控已停止。')
         except Exception:
-            if helper.read('submission.json'):
+            if not discovering(self.run_config) and helper.read('submission.json'):
                 self.update(state='uncertain',message='已有提交记录，结果需要核实。不会重复预约。',receipt=helper.read('submission.json'),next_check=None)
             else:
                 self.update(state='attention',message='无法启动或读取浏览器。请确认 Chrome 已安装、钥匙串已解锁，再重新启动。',next_check=None)
@@ -265,7 +294,7 @@ class Controller:
                     self.pending_move=None
                     self.run_config=None
                     self.enabled=False
-                    self.info.update(approval_id=None,can_reschedule=False,rescheduling=False)
+                    self.info.update(approval_id=None,can_reschedule=False,rescheduling=False,discovery=None)
                     # Preserve the original unless a later submission now has its own lock.
                     if self.archived_receipt:
                         self.archived_receipt=False
@@ -308,6 +337,9 @@ class Controller:
         while not self.stop_event.is_set():
             before=self.info.get('last_check')
             try:
+                # A browser restart after discovery must reuse the same application.
+                if discovering(c) and self.run_config and self.run_config.get('schedule_id'):
+                    c=self.run_config.copy()
                 Worker(self,c).run()
                 if self.info['state'] in ('success','expired','unbooked'):
                     self.enabled=False; self.persist(); return
@@ -323,7 +355,7 @@ class Controller:
                     recovery_due=None
             except Exception:
                 if self.stop_event.is_set(): raise Stopped()
-                record=helper.read('submission.json')
+                record=None if discovering(self.run_config or c) else helper.read('submission.json')
                 if record:
                     state='success' if record.get('status')=='confirmed' else 'uncertain'
                     self.update(state=state,message='浏览器中断，已有预约记录，请核实结果。不会重复提交。',receipt=record,next_check=None)
@@ -359,7 +391,7 @@ class Controller:
         record=helper.read('submission.json')
         config=helper.read('config.json',{})
         if config.get('detect_only') or 'reschedule' in config:
-            if not record:
+            if not record or discovering(config):
                 self.update(state='paused',message='请重新核对官网预约状态。',next_check=None)
             return
         if record or saved.get('state') in ('attention','uncertain','verifying','booking','success','expired','existing'):
@@ -384,7 +416,7 @@ class Controller:
         available=kw.get('can_reschedule') is True
         kw['can_reschedule']=False
         c=helper.read('config.json')
-        if not c or c!=self.run_config or self.stop_event.is_set():
+        if not c or not c.get('schedule_id') or c!=self.run_config or self.stop_event.is_set():
             return
         # Seeing an existing appointment ends any earlier first-booking authorization.
         c.update(auto_book=False,detect_only=True)
@@ -476,8 +508,9 @@ class Controller:
             if data.get('confirmed_not_booked') is not True: raise ValueError('必须先在官网确认没有预约成功。')
             record=helper.read('submission.json')
             if record:
-                if helper.read('receipt_owner.json') and not helper.read('config.json'):
-                    raise ValueError('请先连接原账号和申请组。')
+                config=helper.read('config.json')
+                if discovering(config) or (helper.read('receipt_owner.json') and not config):
+                    raise ValueError('请先连接原账号并核对原申请。')
                 if record.get('status')=='confirmed':
                     raise ValueError('已确认的预约不能解除提交保护。')
                 helper.save('last_submission.json',record); (helper.PRIVATE/'submission.json').unlink()
@@ -536,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ('/api/observations','/api/observations.csv'):
             with self.server.ctrl.lock:
                 c=helper.read('config.json')
-                if not c or not c.get('earliest_date'): return self.respond(200,{'changes':[]})
+                if not c or not c.get('schedule_id') or not c.get('earliest_date'): return self.respond(200,{'changes':[]})
                 store=Observations(helper.PRIVATE)
                 csv=self.path.endswith('.csv')
                 body=store.export_csv(c) if csv else store.summary(c)

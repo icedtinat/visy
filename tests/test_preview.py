@@ -1,6 +1,7 @@
 """Desktop UI regression tests. All requests, including the API, stay in memory."""
 from datetime import datetime, timedelta
 from pathlib import Path
+import re
 import unittest
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -11,6 +12,7 @@ WEB = Path(__file__).resolve().parents[1] / 'web'
 URL = 'https://visy.invalid/'
 NOW = datetime(2032, 3, 4, 12, tzinfo=ZoneInfo('America/Toronto'))
 EMAIL = 'reader@visy.invalid'
+GROUP_PROMPT = re.compile(r'申请组编号|group id|/schedule/', re.I)
 
 
 def day(offset):
@@ -99,7 +101,7 @@ class DesktopTests(unittest.TestCase):
         if path == '/api/config':
             self.status['config'].update({k: v for k, v in data.items()
                                           if k not in ('password', 'schedule_id')})
-            self.status.update(state='idle', configured=True, account_id='account-' + str(len(self.posts)))
+            self.status.update(state='idle', configured=True, account_id='configured-' + str(len(self.posts)))
             return route.fulfill(json={'ok': True, 'account_id': self.status['account_id']})
         elif path == '/api/start':
             if self.status['config'].get('detect_only'):
@@ -142,6 +144,12 @@ class DesktopTests(unittest.TestCase):
           }
         }""", dict(earliest=day(1), latest=day(9), through=day(24), interval='900'))
 
+    def check_home_title(self, chinese, english):
+        expect(self.find('#home-title')).to_have_text(chinese)
+        self.click('[data-lang]')
+        expect(self.find('#home-title')).to_have_text(english)
+        self.click('[data-lang]')
+
     def existing(self):
         self.status = snapshot('existing', True, current_visit=ORIGINAL,
                                last_earlier_date=day(9), can_reschedule=True,
@@ -158,30 +166,106 @@ class DesktopTests(unittest.TestCase):
         expect(self.find('#welcome h1')).to_have_text('Let Your Mac Watch For U.S. Visa Interviews')
         self.click('#welcome [data-go=guide]')
         expect(self.find('#guide li')).to_have_count(3)
+        expect(self.find('#guide')).not_to_contain_text(GROUP_PROMPT)
         self.click('#guide [data-back]')
         self.click('#get-started')
         expect(self.find('#connect')).to_have_text('Connect & Check')
         self.assertGreater(self.find('#guest-logo .visy-icon').bounding_box()['width'], 50)
         self.assertFalse(self.posts)
 
+    def test_primary_buttons_in_both_themes(self):
+        self.load('#welcome')
+        palettes = {
+            'light': ('rgb(32, 33, 31)', 'rgb(250, 250, 247)', 'rgb(52, 53, 51)'),
+            'dark': ('rgb(238, 238, 231)', 'rgb(23, 25, 23)', 'rgb(221, 221, 216)'),
+        }
+        for selector in ('#get-started', '#connect', '#monitor'):
+            button = self.find(selector)
+            for theme, (background, foreground, hover) in palettes.items():
+                with self.subTest(selector=selector, theme=theme):
+                    if self.find('html').get_attribute('data-theme') != theme:
+                        self.click('[data-theme-toggle]')
+                    self.page.mouse.move(0, 0)
+                    expect(button).to_be_enabled()
+                    expect(button).to_have_css('opacity', '1')
+                    expect(button).to_have_css('color', foreground)
+                    expect(button).to_have_css('background-color', background)
+                    button.hover()
+                    expect(button).to_have_css('background-color', hover)
+                    expect(button).to_have_css('color', foreground)
+            if selector == '#get-started':
+                button.click()
+            elif selector == '#connect':
+                self.status = snapshot('unbooked')
+                self.load()
+
+    def test_inline_login_validation_in_both_languages(self):
+        self.load('#welcome')
+        self.click('#get-started')
+        expect(self.find('#account-form')).to_have_js_property('noValidate', True)
+        for email, password in (('邮箱', '密码'), ('email', 'password')):
+            with self.subTest(language=email):
+                if email == 'email':
+                    self.click('[data-lang]')
+                expect(self.find('#account')).not_to_contain_text(GROUP_PROMPT)
+                self.find('#email').fill('invalid')
+                self.click('#connect')
+                expect(self.find('#email-error')).to_have_attribute('role', 'alert')
+                expect(self.find('#email-error')).to_be_visible()
+                expect(self.find('#email-error')).to_contain_text(re.compile(email, re.I))
+                expect(self.find('#email')).to_have_attribute('aria-invalid', 'true')
+                self.find('#email').fill(EMAIL)
+                self.click('#connect')
+                expect(self.find('#email')).not_to_have_attribute('aria-invalid', 'true')
+                expect(self.find('#password-error')).to_have_attribute('role', 'alert')
+                expect(self.find('#password-error')).to_be_visible()
+                expect(self.find('#password-error')).to_contain_text(re.compile(password, re.I))
+                expect(self.find('#password')).to_have_attribute('aria-invalid', 'true')
+                self.assertEqual(self.posts, [])
+
+    def test_saved_password_can_be_reused_only_for_same_email(self):
+        self.status = snapshot('unbooked')
+        self.load()
+        self.click('#rail [data-go=settings]')
+        self.click('#edit')
+        self.find('#email').fill('different@visy.invalid')
+        self.click('#connect')
+        expect(self.find('#password-error')).to_be_visible()
+        self.assertEqual(self.posts, [])
+        self.find('#email').fill(EMAIL)
+        self.find('#auto-ack').check()
+        self.click('#connect')
+        expect(self.find('#preferences')).to_be_visible()
+        self.assertEqual([path for path, _ in self.posts], ['/api/config', '/api/start'])
+        config = self.posts[0][1]
+        self.assertEqual(config['email'], EMAIL)
+        self.assertFalse(config.get('password'))
+        self.assertNotIn('schedule_id', config)
+        self.assertTrue(config['auto_login_ack'])
+        self.assertTrue(config['detect_only'])
+        self.assertFalse(config['auto_book'])
+
     def test_new_user_connect_book_and_pause(self):
         self.load('#welcome')
         self.click('#get-started')
-        for field in ('email', 'password', 'schedule-id'):
+        expect(self.find('#schedule-id')).to_have_count(0)
+        for field in ('email', 'password'):
             expect(self.find('#' + field)).to_have_value('')
         self.click('#connect')
         self.assertEqual(self.posts, [])
         self.find('#email').fill(EMAIL)
         self.find('#password').fill('fixture-password')
-        self.find('#schedule-id').fill('87654321')
         self.click('#connect')
         self.find('#preferences').wait_for()
-        expect(self.find('#home-title')).to_have_text('你哪几天方便参加美签面谈？')
+        self.check_home_title('美签面签预约', 'U.S. Visa Interview Booking')
         self.assertEqual([path for path, _ in self.posts], ['/api/config', '/api/start'])
         config = self.posts[0][1]
         self.assertTrue(config['detect_only'])
         self.assertFalse(config['auto_book'])
-        self.assertEqual(config['schedule_id'], '87654321')
+        self.assertEqual(config['email'], EMAIL)
+        self.assertEqual(config['password'], 'fixture-password')
+        self.assertFalse(config.get('auto_login_ack'))
+        self.assertNotIn('schedule_id', config)
         expect(self.find('#password')).to_have_value('')
         for field in ('earliest', 'latest'):
             expect(self.find('#' + field)).to_have_value('')
@@ -202,16 +286,17 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(job['auto_book'])
         self.assertFalse(job.get('detect_only'))
         self.assertFalse(job.get('password'))
+        self.assertNotIn('schedule_id', job)
         self.click('#monitor')
         expect(self.find('#monitor')).to_contain_text('启动自动预约')
         self.assertEqual(self.posts[-1][0], '/api/stop')
         storage = self.page.evaluate("JSON.stringify([localStorage, sessionStorage, location.href])")
-        for value in ('fixture-password', '87654321', EMAIL):
+        for value in ('fixture-password', EMAIL):
             self.assertNotIn(value, storage)
 
     def test_reschedule_only_earlier_and_only_once(self):
         self.existing()
-        expect(self.find('#home-title')).to_have_text('想把美签面谈改到更早的一天？')
+        self.check_home_title('美签面签改期', 'Reschedule Your U.S. Visa Interview')
         expect(self.find('#visit')).to_contain_text('09:30')
         self.click('.picker-trigger[aria-label="最晚可接受日期"]')
         expect(self.find(f'.picker-menu:visible .calendar-grid [aria-label="{day(10)}"]')).to_be_disabled()
@@ -325,7 +410,8 @@ class DesktopTests(unittest.TestCase):
         self.click('#edit')
         expect(self.find('#email')).to_have_value(EMAIL)
         expect(self.find('#password')).to_have_value('')
-        expect(self.find('#schedule-id')).to_have_value('')
+        expect(self.find('#schedule-id')).to_have_count(0)
+        expect(self.find('#account')).not_to_contain_text(GROUP_PROMPT)
         self.click('#account [data-back]')
         self.click('#forget')
         self.click('#cancel')

@@ -46,10 +46,10 @@
           <div class="intro-copy">
             <div class="scope"><span data-en="Toronto · U.S. B2 Visitor Visa">多伦多 · 美国 B2 签证</span></div>
             <h1><span data-en="Let Your Mac Watch For U.S. Visa Interviews">预约美签面谈，&#10;不用天天刷官网</span></h1>
-            <p class="lead"><span data-en="Choose when you can get to Toronto. Visy can look for your first interview or help move an existing appointment to an earlier day.">告诉 Visy 哪几天方便去多伦多。还没约上，它会帮你找空位。已经约好了，也可以请它留意更早的时间。</span></p>
+            <p class="lead"><span data-en="Choose when you can get to Toronto. Visy can look for your first interview or help move an existing appointment to an earlier day.">选好去多伦多面签的日期范围，Visy 会帮你查找空位。已有预约时，也能帮你找更早的时间。</span></p>
             <ol class="quick-steps">
-              <li><strong><span data-en="Check Your Appointment Status">先看看有没有预约</span></strong><p><span data-en="Connect your visa account to check your group’s booking.">连接美签官网账号，查看申请组的预约情况。</span></p></li>
-              <li><strong><span data-en="Choose Days That Work For You">选出方便面谈的日子</span></strong><p><span data-en="Set the first and last days you can attend and how often to check.">填好最早和最晚能去的日期，选多久查一次。</span></p></li>
+              <li><strong><span data-en="Check Your Appointment Status">先看看有没有预约</span></strong><p><span data-en="Sign in with your email and password. Visy will find your application.">用官网邮箱和密码登录，Visy 会自动查找你的申请。</span></p></li>
+              <li><strong><span data-en="Choose Days That Work For You">设置面签日期范围</span></strong><p><span data-en="Set the first and last days you can attend and how often to check.">填好最早和最晚能去的日期，选多久查一次。</span></p></li>
               <li><strong><span data-en="Let Visy Try To Book An Opening">有合适的空位就尝试预约</span></strong><p><span data-en="Keep your Mac awake and online. Moving an existing appointment requires your approval.">启动后保持电脑联网、唤醒。改签前会单独征得你的授权。</span></p></li>
             </ol>
             <div class="actions">
@@ -69,16 +69,15 @@
       </section>
       <section id="account" data-page hidden>
         <div class="form-layout">
-          <form id="account-form" method="post" class="panel" autocomplete="off">
+          <form id="account-form" novalidate method="post" class="panel" autocomplete="off">
             <h1 id="account-title"></h1>
             <div class="field"><label for="email"><span data-en="Visa Website Email">美签预约官网的登录邮箱</span></label>
-              <input id="email" type="email" required maxlength="254" autocomplete="username" dir="ltr"></div>
+              <input id="email" type="email" required maxlength="254" autocomplete="username" dir="ltr" aria-describedby="email-error">
+              <small id="email-error" role="alert" hidden></small></div>
             <div class="field"><label for="password"><span data-en="Password">账号密码</span></label>
-              <input id="password" type="password" required autocomplete="off" maxlength="4096" aria-describedby="password-hint">
+              <input id="password" type="password" required autocomplete="off" maxlength="4096" aria-describedby="password-hint password-error">
+              <small id="password-error" role="alert" hidden></small>
               <small id="password-hint"></small></div>
-            <div class="field"><label for="schedule-id"><span data-en="Application Group ID">申请组编号</span></label>
-              <input id="schedule-id" type="text" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required aria-describedby="group-hint">
-              <small id="group-hint"><span data-en="Sign in to the appointment site and copy the digits after /schedule/ in your group’s URL.">登录官网，在申请组页面的网址里找到 /schedule/ 后面的数字。</span></small></div>
             <label class="consent"><input type="checkbox" id="auto-ack"><span><span data-en="I have read and understood the statement below and allow it to be checked automatically when the wording matches.">我已阅读并理解下方声明，允许助手在自动登录时勾选相同的声明。</span></span></label>
             <p class="fine muted" lang="en">“I have read and understood the Privacy Act Statement, Confidentiality Statement (Non-U.S. Citizens only), Privacy Policy, and Terms of Use.”</p>
             <a class="fine" href="https://ais.usvisa-info.com/en-ca/niv/information/privacy_policy" target="_blank" rel="noopener noreferrer"><span data-en="Read The Official Statement ↗">查看官网声明 ↗</span></a>
@@ -90,10 +89,11 @@
           <aside class="side-note">
             <span class="guide-icon" data-icon="globe"></span>
             <h2><span data-en="What Happens When I Connect?">连接后会做什么？</span></h2>
-            <p><span data-en="Visy checks whether your group has a U.S. visa interview. Complete verification in the official window. Nothing is booked or changed at this step.">先看你选的申请组有没有美国签证面谈预约。需要验证时，请在官网窗口完成。这一步不会预约或改签。</span></p>
+            <p><span data-en="Visy finds your application and checks for an existing interview. This step won’t book or change an appointment.">Visy 会自动找到你的申请，查看你是否已有美签面谈预约。这一步不会预约或改签。</span></p>
+            <p><span data-en="If you have several applications, open the one you want in the official window, then return here to continue. Complete any verification there too.">如果有多份申请，请在官网窗口打开要办理的那份，再回到这里继续。遇到验证提示时，也请在官网完成。</span></p>
             <h2><span data-en="Where Is My Password Stored?">我的密码存在哪里？</span></h2>
-            <p><span data-en="Your password is saved in this Mac’s Keychain. Your local browser submits it to the official appointment site when signing in. No agent needs access.">密码保存在这台 Mac 的钥匙串里。需要登录时，本机浏览器会将密码提交给预约官网。无需把密码交给代办人员。</span></p>
-            <p><span data-en="Your email, group ID and date history are stored locally. Use your own computer and account.">邮箱、申请组编号和日期记录保存在本机。请使用你自己的电脑和账号。</span></p>
+            <p><span data-en="Your password is saved in this Mac’s Keychain. Your local browser submits it to the official appointment site when signing in. No agent needs access.">密码存放在这台 Mac 的钥匙串里。登录时，本机浏览器会直接提交给预约官网，无需交给代办。</span></p>
+            <p><span data-en="Your email, application reference and date history stay on this Mac.">邮箱、申请信息和日期记录都保存在这台 Mac 上。</span></p>
           </aside>
         </div>
       </section>
@@ -166,8 +166,8 @@
         <p class="lead"><span data-en="Start by connecting your account. Visy checks your current booking and guides you through either a first appointment or a change to an earlier date.">第一次预约和改签都从连接账号开始。Visy 会先查看你的预约状态，再告诉你下一步怎么做。</span></p>
         <ol class="quick-steps">
           <li><strong><span data-en="Check Whether You Already Have An Appointment">登录官网，查查有没有预约</span></strong>
-            <p><span data-en="Enter your sign-in email, password and group ID. Complete verification in the official window. Your group’s appointment status is checked first.">输入官网邮箱、密码和申请组编号。登录后会先检查有没有预约。需要验证时，请在官网窗口完成。</span></p></li>
-          <li><strong><span data-en="Choose When You Can Get To Toronto">接下来，哪几天方便去多伦多？</span></strong>
+            <p><span data-en="Enter your email and password. Visy finds your application and checks for an interview. If prompted, complete verification or open the right application on the official site, then return to Visy.">输入预约官网的邮箱和密码。Visy 会自动查找申请，检查是否已有预约。如需验证或选择申请，请在官网窗口完成，再回到 Visy 继续。</span></p></li>
+          <li><strong><span data-en="Set Your Interview Dates">设置面签日期范围</span></strong>
             <p><span data-en="Choose the first and last days you can attend. Check Dates Through sets how far ahead to record availability. For a change, choose dates before your appointment.">选出你能去的最早和最晚日期。观测截止日期决定日历记录到哪一天。已有预约时，只能选比原预约更早的日期。</span></p></li>
           <li><strong><span data-en="Review Your Dates And Start Monitoring">核对日期，让电脑帮你等空位</span></strong>
             <p><span data-en="Review the dates and start. The app tries the earliest opening in range. Rescheduling requires approval and never cancels your original appointment first. Monitoring stops on success.">核对后启动。助手会尝试预约范围内最早可用的时间。改签需单独授权，不会先取消原预约。成功后自动停止。</span></p></li>

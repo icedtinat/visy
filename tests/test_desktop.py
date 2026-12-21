@@ -30,12 +30,20 @@ class DesktopIntegrationTests(unittest.TestCase):
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
         self.jobs, self.errors, self.posts = [], [], []
+        self.discovery_alerts = ()
         today = datetime.now(TZ).date()
         self.day = lambda n: (today + timedelta(days=n)).isoformat()
 
         def run(worker):
             self.jobs.append(worker.c.copy())
             if worker.c.get('detect_only'):
+                if not worker.c.get('schedule_id'):
+                    for reason, message in self.discovery_alerts:
+                        worker.status('attention', message, discovery=reason)
+                        while not worker.ctrl.resume_event.wait(0.05):
+                            worker.stopped()
+                        worker.ctrl.resume_event.clear()
+                    worker.c = worker.ctrl.bind_schedule('000123')
                 if not self.existing:
                     worker.status('unbooked', '还没有预约')
                     return
@@ -79,17 +87,26 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.page.on('response', lambda r: self.errors.append(r.status) if not r.ok else None)
         self.page.goto(self.ctrl.origin + '/')
 
-    def connect(self, existing):
+    def submit_credentials(self, existing):
         self.existing = existing
         self.page.click('#get-started')
         self.page.fill('#email', 'user@visy.invalid')
         self.page.fill('#password', 'local-fixture')
-        self.page.fill('#schedule-id', '000123')
+        expect(self.page.locator('#schedule-id')).to_have_count(0)
         self.page.click('#connect')
+
+    def connect(self, existing):
+        self.submit_credentials(existing)
         expect(self.page.locator('#monitor')).to_have_text('启动自动改签' if existing else '启动自动预约')
         self.assertEqual(self.posts, ['/api/config', '/api/start'])
         self.assertTrue(self.jobs[0]['detect_only'])
         self.assertFalse(self.jobs[0]['auto_book'])
+        self.assertFalse(self.jobs[0].get('schedule_id'))
+        self.assertEqual(helper.read('config.json')['schedule_id'], '000123')
+        self.assertNotIn('schedule_id', self.ctrl.snapshot()['config'])
+        expect(self.page.locator('body')).not_to_contain_text('000123')
+        storage = self.page.evaluate("JSON.stringify([localStorage, sessionStorage, location.href])")
+        self.assertNotIn('000123', storage)
         self.assertEqual(self.ctrl.snapshot()['state'], 'existing' if existing else 'unbooked')
         self.page.evaluate("""values => {
             for (const [id, value] of Object.entries(values)) {
@@ -106,6 +123,7 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.page.click('#confirm')
         expect(self.page.locator('#countdown')).to_be_visible()
         self.assertEqual(len(self.jobs), 2)
+        self.assertEqual(self.jobs[1]['schedule_id'], '000123')
         self.assertEqual(self.jobs[1]['earliest_date'], self.day(1))
         self.assertEqual(self.jobs[1]['latest_date'], self.day(20))
         self.assertEqual(self.jobs[1]['interval_seconds'], 900)
@@ -114,6 +132,36 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.page.click('#monitor')
         expect(self.page.locator('#status')).to_have_text('监控已暂停')
         self.assertFalse(self.ctrl.active())
+        self.assertIsNone(helper.read('submission.json'))
+        self.assertEqual(self.errors, [])
+
+    def test_missing_then_multiple_applications_wait_for_manual_selection(self):
+        self.discovery_alerts = (('missing', '官网上还没有可用的申请。'),
+                                 ('multiple', '发现多份申请，请在官网选择一份。'))
+        self.submit_credentials(False)
+        for reason, _ in self.discovery_alerts:
+            prompt = '还没找到' if reason == 'missing' else '多份申请'
+            expect(self.page.locator('#detail')).to_contain_text(prompt)
+            expect(self.page.locator('#monitor')).to_have_text('打开官网窗口')
+            self.assertEqual(self.ctrl.snapshot()['discovery'], reason)
+            expect(self.page.locator('#preferences')).to_be_hidden()
+            expect(self.page.locator('#review')).to_be_hidden()
+            for label in ('启动自动预约', '启动自动改签', '授权并启动'):
+                self.assertNotIn(label, self.page.locator('#home').inner_text())
+            self.assertFalse(helper.read('config.json').get('schedule_id'))
+            self.assertFalse(self.ctrl.snapshot()['can_reschedule'])
+            with self.page.expect_response('**/api/focus'):
+                self.page.click('#monitor')
+            self.assertTrue(self.ctrl.focus_event.is_set())
+            self.ctrl.focus_event.clear()
+            with self.page.expect_response('**/api/resume'):
+                self.page.locator('#extra button').filter(has_text='继续').click()
+        expect(self.page.locator('#monitor')).to_have_text('启动自动预约')
+        self.assertEqual(helper.read('config.json')['schedule_id'], '000123')
+        self.assertEqual(self.posts, ['/api/config', '/api/start'] + ['/api/focus', '/api/resume'] * 2)
+        self.assertEqual(len(self.jobs), 1)
+        self.assertTrue(self.jobs[0]['detect_only'])
+        self.assertFalse(self.jobs[0]['auto_book'])
         self.assertIsNone(helper.read('submission.json'))
         self.assertEqual(self.errors, [])
 

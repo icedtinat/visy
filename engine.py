@@ -12,6 +12,7 @@ from observations import Observations
 
 ACK_TEXT = ('I have read and understood the Privacy Act Statement, Confidentiality Statement '
             '(Non-U.S. Citizens only), Privacy Policy, and Terms of Use')
+SIGN_IN = '/en-ca/niv/users/sign_in'
 
 class Stopped(Exception): pass
 class Intervention(Exception): pass
@@ -93,6 +94,8 @@ class Worker:
         self.dialog_problem = False
         self.notifications = set()
         self.login_timeout = 45
+        # None until the user must choose. Keep the original options across retries.
+        self.pending_schedules = None
         self.last_login_attempt = 0
         self.login_failures = 0
         self.result_timeout = 30
@@ -123,8 +126,10 @@ class Worker:
                 self.ctrl.focus_event.clear(); self.page.bring_to_front()
             self.page.wait_for_timeout(min(400,max(1,(until-time.monotonic())*1000)))
 
-    def manual(self, message, login=False):
-        self.status('attention',message,next_check=None)
+    def manual(self, message, login=False, discovery=None):
+        if discovery:
+            self.ctrl.resume_event.clear()
+        self.status('attention',message,next_check=None,discovery=discovery)
         self.log('需要处理：'+message)
         self.notify(message)
         self.page.bring_to_front()
@@ -163,10 +168,12 @@ class Worker:
 
     def login(self):
         if '/users/sign_in' not in self.page.url: return
-        self.status('reconnecting','正在从本机钥匙串取回凭据并重新登录。',next_check=None)
-        self.log('登录已过期，正在自动重新登录。')
+        self.status('reconnecting','正在使用本机钥匙串中的密码登录官网。',next_check=None)
+        self.log('正在登录美签预约官网。')
         helper.trusted(self.page)
         self.check_rate()
+        if urlparse(self.page.url).path != SIGN_IN:
+            raise Intervention('请在加拿大签证预约官网完成登录。')
         ok=self.page.get_by_role('button',name='OK',exact=True)
         if ok.is_visible(): ok.click()
         cooldown=max(0,self.last_login_attempt+(300 if self.login_failures>=3 else 60)-time.time())
@@ -177,7 +184,7 @@ class Worker:
         self.stopped()
         self.check_rate()
         helper.trusted(self.page)
-        if not urlparse(self.page.url).path.endswith('/users/sign_in'): return
+        if urlparse(self.page.url).path != SIGN_IN: return
         self.phase='填写登录信息'
         self.page.get_by_label(re.compile('^Email')).fill(self.c['email'])
         try:
@@ -188,7 +195,7 @@ class Worker:
         try:
             self.stopped()
             helper.trusted(self.page)
-            if not urlparse(self.page.url).path.endswith('/users/sign_in'): return
+            if urlparse(self.page.url).path != SIGN_IN: return
             self.page.get_by_label('Password',exact=True).fill(secret)
         finally:
             del secret
@@ -216,7 +223,7 @@ class Worker:
         self.stopped()
         self.check_rate()
         helper.trusted(self.page)
-        if not urlparse(self.page.url).path.endswith('/users/sign_in'): return
+        if urlparse(self.page.url).path != SIGN_IN: return
         self.phase='提交登录'
         self.last_login_attempt=time.time()
         self.page.get_by_role('button',name='Sign In',exact=True).click(timeout=15000)
@@ -241,6 +248,97 @@ class Worker:
         self.phase='等待登录响应'
         raise RuntimeError('Login response timed out without explicit verification error')
 
+    def open_application(self):
+        """Only an initial read-only login may begin without a bound application."""
+        group = self.c.get('schedule_id')
+        if (group == '' and self.c.get('detect_only') is True and
+                self.c.get('auto_book') is False and 'reschedule' not in self.c):
+            path = SIGN_IN
+        elif isinstance(group, str) and re.fullmatch('[0-9]+', group):
+            path = f'/en-ca/niv/schedule/{group}/appointment'
+        else:
+            raise Intervention('请先连接官网账号，确认要使用的申请。')
+        self.stopped()
+        if self.pending_schedules is None:
+            self.page.goto(helper.ORIGIN + path, wait_until='domcontentloaded')
+            self.check_rate()
+            self.stopped()
+            if not group:
+                helper.check_blockers(self.page)
+            self.login()
+        self.check_rate()
+        self.stopped()
+        if not group:
+            self.discover_schedule()
+
+    def stable_choices(self):
+        """Allow delayed cards to render. A disappearing option never elects a different one."""
+        seen = set()
+        previous = None
+        repeats = 0
+        for _ in range(12):
+            self.stopped()
+            self.check_rate()
+            helper.check_blockers(self.page)
+            if self.dialog_problem or self.page.locator(
+                    'input[type="password"]:visible, iframe[title*="challenge" i]:visible, '
+                    'iframe[title*="验证"]:visible').count():
+                raise Intervention('请在官网确认登录状态后再继续。')
+            current, choices = booking_status.discover(self.page)
+            seen.update(choices)
+            sample = (self.page.url, current, choices)
+            repeats = repeats + 1 if sample == previous else 1
+            previous = sample
+            if choices and repeats >= 4:
+                return current, frozenset(seen)
+            self.wait(.25)
+        # Even a single choice must be stable before automatic binding.
+        if not self.pending_schedules:
+            self.pending_schedules = frozenset(seen)
+        return None, frozenset()
+
+    def discover_schedule(self):
+        self.phase = '识别官网申请'
+        while True:
+            current, choices = self.stable_choices()
+            if self.pending_schedules is None and len(choices) == 1:
+                group, = choices
+            elif (self.pending_schedules is not None and current and
+                  (not self.pending_schedules or current in self.pending_schedules)):
+                # The chosen detail page can still have navigation links to siblings.
+                group = current
+            else:
+                if not self.pending_schedules:
+                    self.pending_schedules = choices
+                multiple = len(self.pending_schedules) > 1
+                message = '账号下有多份申请。' if multiple else '还没找到可以核对的申请。'
+                self.manual(message + '请在官网窗口打开要使用的申请，再回 Visy 点「继续」。',
+                            discovery='multiple' if multiple else 'missing')
+                continue
+            # Never follow arbitrary action links or skip a conflicting account summary.
+            calendar = not booking_status.on_calendar(self.page, group) and booking_status.links_only(self.page)
+            helper.check_blockers(self.page)
+            if booking_status.discover(self.page) == (current, choices):
+                break
+        self.check_rate()
+        self.stopped()
+        try:
+            bound = self.ctrl.bind_schedule(group)
+        except ValueError:
+            raise Intervention('无法关联这份申请。请核对官网账号和原来的预约记录。') from None
+        self.stopped()
+        if (bound.get('schedule_id') != group or bound.get('detect_only') is not True
+                or bound.get('auto_book') is not False or 'reschedule' in bound):
+            raise Intervention('申请信息已变化，请重新连接账号。')
+        self.c = bound
+        self.pending_schedules = None
+        if calendar and not self.record():
+            self.page.goto(f'{helper.ORIGIN}/en-ca/niv/schedule/{group}/appointment',
+                           wait_until='domcontentloaded')
+            self.check_rate()
+            self.stopped()
+            helper.check_blockers(self.page)
+
     def check_booking(self):
         """Enter exactly one path. Missing evidence never changes the task type."""
         self.stopped()
@@ -258,19 +356,19 @@ class Worker:
             return
         if self.c.get('detect_only'):
             if visit.state == 'unbooked':
-                raise Unbooked('这个申请组还没有面签预约。请选择可接受的面签日期。')
-            raise Intervention('无法确认当前申请组的预约状态。请核对官网和申请组编号，未提交预约。')
+                raise Unbooked('这份申请还没有面签预约。请设置面签日期范围。')
+            raise Intervention('无法确认这份申请是否已有预约。请到官网核对，当前没有提交预约。')
         # Do not skip a conflicting group summary after signing in.
         location = urlparse(self.page.url).path
         if visit.state == 'unknown' and not booking_status.on_calendar(self.page, group):
             if '/schedule/' in location or '/groups' in location or self.page.locator('a[href*="/schedule/"]:visible').count():
-                raise Intervention('无法确认当前申请组的预约状态。请核对官网和申请组编号，未提交预约。')
+                raise Intervention('无法确认这份申请是否已有预约。请到官网核对，当前没有提交预约。')
         self.ensure_calendar()
         visit = booking_status.detect(self.page, group)
         if visit.state == 'booked':
             self.hold_existing(visit)
         elif visit.state != 'unbooked' or not booking_status.on_calendar(self.page, group):
-            raise Intervention('无法确认此申请组是否已有预约。已暂停，请在预约窗口核对。')
+            raise Intervention('无法确认这份申请是否已有预约。已暂停，请在预约窗口核对。')
 
     def require_original(self, visit):
         """Approval binds one prior appointment, independent of first-booking consent."""
@@ -300,7 +398,7 @@ class Worker:
                 CHANGE_RISK.search(self.body()) or action.count() != 1 or not action.is_visible()):
             raise Intervention('无法确认这是仅供改签的页面。请在官网核对原预约和改签要求。')
         if not same_calendar_form(action, selection=True):
-            raise Intervention('无法核对改签表单所属的申请组或领馆。请在官网查看。')
+            raise Intervention('无法核对改签表单对应的申请或领馆。请在官网查看。')
         return action
 
     def can_search_earlier(self, visit):
@@ -367,7 +465,9 @@ class Worker:
             raise RuntimeError('Appointment calendar not ready') from None
         self.check_rate(); helper.check_blockers(self.page)
 
-    def record(self): return helper.read('submission.json')
+    def record(self):
+        # A disconnected account's receipt stays private until bind_schedule verifies ownership.
+        return helper.read('submission.json') if self.c.get('schedule_id') else None
 
     def retry_transient(self, error, attempt):
         """Retry a failed read promptly; never use this path for rate limits."""
@@ -395,7 +495,7 @@ class Worker:
         elif visit.state == 'booked':
             self.hold_existing(visit)
         elif visit.state == 'unknown' and '/groups' in urlparse(self.page.url).path:
-            raise Intervention('申请组的预约状态不明确，请在预约窗口核对。')
+            raise Intervention('这份申请的预约状态不明确，请在预约窗口核对。')
         self.status('scheduled','登录准备完成，等待检查时间；届时重新加载最新日历。',next_check=due)
         self.wait(max(0,due-time.time()))
 
@@ -491,7 +591,7 @@ class Worker:
             helper.require_first_booking(self.page, self.c)
             action = self.page.get_by_role('button',name='Schedule Appointment',exact=True)
             if not same_calendar_form(action):
-                raise Intervention('无法核对预约表单所属的申请组。请在官网查看。')
+                raise Intervention('无法核对预约表单对应的申请。请在官网查看。')
         self.stopped(); self.check_rate()
         helper.save('submission.json',record)
         self.status('booking','正在提交并核实改签结果，请勿关闭浏览器。' if changing else
@@ -574,7 +674,7 @@ class Worker:
                     try:
                         if due and not self.record():
                             planned=due; due=None
-                            if self.c.get('align_checks'):
+                            if self.c.get('align_checks') and self.c.get('schedule_id'):
                                 self.prepare_check(planned)
                             else:
                                 self.status('scheduled','按原计划等待下一次检查。',next_check=planned)
@@ -583,8 +683,7 @@ class Worker:
                         self.phase='打开预约网站'
                         self.status('connecting','正在检查账户与多伦多预约日历。',next_check=None)
                         last_request=time.time()
-                        self.page.goto(f"{helper.ORIGIN}/en-ca/niv/schedule/{self.c['schedule_id']}/appointment",wait_until='domcontentloaded')
-                        self.check_rate(); self.login(); self.check_rate(); self.stopped()
+                        self.open_application()
                         record=self.record()
                         if record:
                             if record.get('status') == 'confirmed':
@@ -595,7 +694,7 @@ class Worker:
                             # Keep receipt/browser available until stop or explicit read-only recheck.
                             while not self.ctrl.resume_event.is_set(): self.wait(1)
                             self.ctrl.resume_event.clear(); continue
-                        self.status('connecting','正在核对此申请组有没有面签预约。',next_check=None)
+                        self.status('connecting','正在核对这份申请是否已有面签预约。',next_check=None)
                         self.check_booking()
                         bounds=self.search_bounds()
                         self.status('checking','正在查找更早的多伦多面签日期。' if 'reschedule' in self.c else
