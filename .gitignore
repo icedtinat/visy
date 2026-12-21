@@ -31,3 +31,6 @@ docs/open-source-release-plan.md
 *.trace
 storage-state*.json
 auth.json
+
+# Native macOS packaging environment
+.build-venv/

@@ -1,3 +1,5 @@
+import csv
+import io
 import tempfile
 import unittest
 from datetime import date,datetime,timedelta
@@ -11,9 +13,9 @@ class ObservationTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.store=Observations(Path(self.tmp.name))
         self.now=datetime(2026,12,11,10,0,tzinfo=TZ)
     def tearDown(self): self.tmp.cleanup()
-    def sample(self,days,offset=0,scopes=('2027-01',),status='ok'):
-        now=self.now+timedelta(minutes=offset); key=self.store.begin(CONFIG,now)
-        rows=self.store.observe(key,CONFIG,list(scopes),days,now)
+    def sample(self,days,offset=0,scopes=('2027-01',),status='ok',config=CONFIG):
+        now=self.now+timedelta(minutes=offset); key=self.store.begin(config,now)
+        rows=self.store.observe(key,config,list(scopes),days,now)
         self.store.finish(key,status,now=now)
         return rows
     def test_zero_changes_differ_from_no_checks_today(self):
@@ -74,3 +76,58 @@ class ObservationTests(unittest.TestCase):
         self.sample([date(2027,1,12)])
         other=dict(CONFIG,latest_date='2027-01-20')
         self.assertEqual(self.store.summary(other)['successful_checks'],0)
+
+    def test_legacy_and_multi_city_samples_have_independent_baselines(self):
+        day = date(2027, 1, 12)
+        legacy = dict(CONFIG, city='Toronto')
+        legacy.pop('cities', None)
+        toronto = dict(legacy, cities=['Toronto', 'Vancouver'])
+        vancouver = dict(toronto, city='Vancouver')
+        self.sample([day], config=legacy)
+        self.assertEqual(self.sample([], 1, config=vancouver), [])
+        self.assertEqual(self.sample([day], 5, config=toronto), [])
+        self.sample([day], 6, config=vancouver)
+        self.sample([], 10, config=toronto)
+        self.sample([], 11, status='error', config=vancouver)
+        self.sample([day], 15, config=toronto)
+        self.sample([], 16, config=dict(legacy, city='Ottawa'))
+        self.sample([day], 21, config=dict(legacy, city='Ottawa'))
+
+        summary = self.store.summary(toronto, self.now)
+        self.assertEqual(summary['recent'], summary['changes'])
+        self.assertEqual([(r['city'], r['kind']) for r in summary['changes']],
+                         [('Toronto', 'reappeared'), ('Toronto', 'removed'), ('Vancouver', 'new')])
+        self.assertEqual(summary['successful_checks'], 6)
+        self.assertEqual(summary['failed_checks'], 1)
+        self.assertEqual(summary['sample_days'], 1)
+        self.assertEqual(summary['baseline_dates'], 1)
+        self.assertEqual(summary['target_new_dates'], 2)
+        self.assertEqual(summary['hourly'], [dict(weekday=self.now.weekday(), hour=10,
+                                                  checks=6, hits=2, target_hits=2)])
+        self.assertEqual(self.store.summary(legacy, self.now)['changes'], summary['changes'][:2])
+        self.assertEqual(self.store.summary(dict(vancouver, cities=['Vancouver', 'Toronto']), self.now), summary)
+
+        def exported(config):
+            content = self.store.export_csv(config).lstrip('\ufeff')
+            return list(csv.DictReader(io.StringIO(content)))
+
+        rows = exported(toronto)
+        self.assertEqual([(r['city'], r['observation_type']) for r in rows],
+                         [('Toronto', 'baseline'), ('Vancouver', 'new'),
+                          ('Toronto', 'removed'), ('Toronto', 'reappeared')])
+        self.assertEqual(rows[1]['observed_at_toronto'], '2026-12-11T10:06:00-05:00')
+        self.assertEqual(exported(dict(vancouver, cities=['Vancouver'])), [rows[1]])
+        self.assertEqual(exported(dict(toronto, schedule_id='000456')), [])
+        self.assertEqual(exported(dict(toronto, latest_date='2027-01-20')), [])
+
+    def test_same_appointment_day_counts_once_per_city(self):
+        day = date(2027, 1, 12)
+        config = dict(CONFIG, city='Toronto', cities=['Toronto', 'Vancouver'])
+        for city in config['cities']:
+            location = dict(config, city=city)
+            self.sample([], config=location)
+            self.sample([day, day], 5, config=location)
+            self.sample([day], 10, config=location)
+        summary = self.store.summary(config, self.now)
+        self.assertEqual(summary['new_dates'], 2)
+        self.assertCountEqual([r['city'] for r in summary['changes']], config['cities'])

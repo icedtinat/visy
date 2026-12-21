@@ -48,7 +48,7 @@ class Rules(unittest.TestCase):
         self.assertEqual([delay(CONFIG,now,n) for n in (1,2,3)], [3600,7200,14400])
 
     def test_validate_rejects_city_and_frequency(self):
-        for changes in ({'city':'Ottawa'},{'interval_seconds':60},{'auto_book':'yes'}):
+        for changes in ({'city':'London'},{'interval_seconds':60},{'auto_book':'yes'}):
             with self.assertRaises(ValueError): validate(dict(CONFIG,**changes))
 
     def test_private_file_permissions(self):
@@ -57,7 +57,7 @@ class Rules(unittest.TestCase):
             self.assertEqual(Path(d).stat().st_mode & 0o777,0o700)
             self.assertEqual((Path(d)/'config.json').stat().st_mode & 0o777,0o600)
 
-HTML = '''<!doctype html><html><body>
+HTML = '''<!doctype html><html><body><form onsubmit="return false">
 <select id="appointments_consulate_appointment_facility_id"><option value="toronto">Toronto</option></select>
 <div id="appointments_consulate_address">Toronto, Ontario</div>
 <input id="appointments_consulate_appointment_date" readonly>
@@ -70,7 +70,7 @@ HTML = '''<!doctype html><html><body>
 <td data-year="2027" data-month="1"><a href="#">1</a></td>
 </tr></table></div>
 <button onclick="document.body.dataset.submitted='yes';this.textContent='Submitted'">Schedule Appointment</button>
-</body></html>'''
+</form></body></html>'''
 
 class BrowserTests(unittest.TestCase):
     @classmethod
@@ -164,6 +164,37 @@ class BrowserTests(unittest.TestCase):
     def test_busy_triggers_backoff(self):
         self.page.set_content('<body>System is busy. Please try again later.</body>')
         with self.assertRaises(helper.Backoff): helper.check_blockers(self.page)
+
+    def test_switching_city_waits_for_the_new_calendar_before_recording(self):
+        self.page.evaluate("""() => {
+            const venue = document.querySelector('select');
+            venue.add(new Option('Ottawa', 'ot'));
+            venue.onchange = () => {
+                const calendar = document.querySelector('#ui-datepicker-div');
+                document.querySelector('#appointments_consulate_address').textContent = 'Ottawa';
+                calendar.setAttribute('aria-busy', 'true');
+                document.querySelector('tr').replaceChildren();
+                setTimeout(() => {
+                    document.querySelector('tr').innerHTML =
+                        '<td data-year="2027" data-month="0"><a href="#">19</a></td>';
+                    calendar.removeAttribute('aria-busy');
+                }, 450);
+            };
+        }""")
+        seen = []
+        with patch('helper.eligible', side_effect=lambda ds,c: eligible(ds, c, date(2026,12,11))):
+            target = helper.inspect_calendar(
+                self.page, dict(self.c, city='Ottawa'), observer=lambda months, days: seen.append(days),
+                allow_switch=True, read_only=True, address_timeout=3000)
+        self.assertEqual(seen, [[date(2027,1,19)]])
+        self.assertEqual(target, date(2027,1,19))
+
+    def test_busy_calendar_is_not_an_empty_observation(self):
+        self.page.locator('#ui-datepicker-div').evaluate("el => el.setAttribute('aria-busy','true')")
+        seen = []
+        with self.assertRaises(helper.Pause):
+            helper.inspect_calendar(self.page, self.c, observer=lambda *a: seen.append(a), address_timeout=250)
+        self.assertEqual(seen, [])
 
     def test_no_slots_is_not_booking(self):
         self.page.locator('td a').evaluate_all('(links)=>links.forEach(a=>a.remove())')

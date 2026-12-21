@@ -9,12 +9,18 @@ import uuid
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta
-from core import TZ, eligible
+from core import TZ, eligible, selected_cities
 
 
 def context_key(config):
     payload={k:config[k] for k in ('schedule_id','city','earliest_date','latest_date')}
     return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()[:24]
+
+
+def _selected_contexts(config):
+    # Keep each city's baseline independent, including pre-multiselect history.
+    cities = {context_key(dict(config, city=city)): city for city in selected_cities(config)}
+    return cities, ','.join('?' for _ in cities)
 
 
 class Observations:
@@ -65,14 +71,14 @@ class Observations:
                     was_seen=db.execute("SELECT 1 FROM discoveries d JOIN attempts a ON a.id=d.attempt WHERE d.context=? AND d.day=? AND a.status='ok' LIMIT 1",(context,day)).fetchone()
                     kind=('reappeared' if was_seen else 'new') if prev else 'baseline'
                     gap=(now-datetime.fromisoformat(prev['observed'])).total_seconds() if prev else None
-                    row=dict(day=day,observed=stamp,after_observation=prev['observed'] if prev else None,
+                    row=dict(city=c['city'],day=day,observed=stamp,after_observation=prev['observed'] if prev else None,
                              kind=kind,target=any(d.isoformat()==day for d in target),gap_seconds=gap)
                     db.execute('INSERT OR IGNORE INTO discoveries VALUES (?,?,?,?,?,?,?,?)',
                                (attempt,context,day,stamp,row['after_observation'],kind,int(row['target']),gap))
                     discovered.append(row)
                 for day in sorted(old-set(visible)):
                     gap=(now-datetime.fromisoformat(prev['observed'])).total_seconds()
-                    row=dict(day=day,observed=stamp,after_observation=prev['observed'],kind='removed',
+                    row=dict(city=c['city'],day=day,observed=stamp,after_observation=prev['observed'],kind='removed',
                              target=c['earliest_date']<=day<=c['latest_date'],gap_seconds=gap)
                     db.execute('INSERT OR IGNORE INTO discoveries VALUES (?,?,?,?,?,?,?,?)',
                                (attempt,context,day,stamp,row['after_observation'],'removed',int(row['target']),gap))
@@ -87,16 +93,19 @@ class Observations:
                        ((now or datetime.now(TZ)).astimezone(TZ).isoformat(),status,reason,attempt))
 
     def summary(self,c,now=None):
-        context=context_key(c)
+        cities, placeholders = _selected_contexts(c)
         with closing(self.connect()) as db, db:
-            attempts=[dict(r) for r in db.execute('SELECT * FROM attempts WHERE context=? ORDER BY started',(context,))]
-            found=[dict(r) for r in db.execute('SELECT * FROM discoveries WHERE context=? ORDER BY observed DESC',(context,))]
+            attempts = db.execute(f'''SELECT * FROM attempts WHERE context IN ({placeholders})
+                                      ORDER BY julianday(started), started''', tuple(cities)).fetchall()
+            found = db.execute(f'''SELECT * FROM discoveries WHERE context IN ({placeholders})
+                                   ORDER BY julianday(observed) DESC, observed DESC, day, context''',
+                               tuple(cities)).fetchall()
         completed={a['id'] for a in attempts if a['status']=='ok'}
         found=[r for r in found if r['attempt'] in completed]
         today=(now or datetime.now(TZ)).astimezone(TZ).date()
         start=(today-timedelta(days=6)).isoformat()
         # Public rows contain no internal attempt or account keys.
-        events=[dict(day=r['day'],observed=r['observed'],kind=r['kind'],target=bool(r['target']))
+        events=[dict(city=cities[r['context']],day=r['day'],observed=r['observed'],kind=r['kind'],target=bool(r['target']))
                 for r in found if r['kind'] in ('new','reappeared','removed')]
         changes=[r for r in events if start<=r['observed'][:10]<=today.isoformat()]
         by_attempt=defaultdict(list)
@@ -119,9 +128,12 @@ class Observations:
                     sufficient=good>=100 and len(sampled)>=14)
 
     def export_csv(self,c):
+        cities, placeholders = _selected_contexts(c)
         out=io.StringIO(); w=csv.writer(out)
-        w.writerow(['observed_at_toronto','previous_observation_at','appointment_date','observation_type','matches_target','observation_gap_seconds'])
+        w.writerow(['observed_at_toronto','previous_observation_at','appointment_date','observation_type','matches_target','observation_gap_seconds','city'])
         with closing(self.connect()) as db, db:
-            for r in db.execute("SELECT d.* FROM discoveries d JOIN attempts a ON a.id=d.attempt WHERE d.context=? AND a.status='ok' ORDER BY d.observed",(context_key(c),)):
-                w.writerow([r['observed'],r['after_observation'] or '',r['day'],r['kind'],bool(r['target']),r['gap_seconds'] if r['gap_seconds'] is not None else ''])
+            for r in db.execute(f'''SELECT d.* FROM discoveries d JOIN attempts a ON a.id=d.attempt
+                                    WHERE d.context IN ({placeholders}) AND a.status='ok'
+                                    ORDER BY julianday(d.observed), d.observed, d.day, d.context''', tuple(cities)):
+                w.writerow([r['observed'],r['after_observation'] or '',r['day'],r['kind'],bool(r['target']),r['gap_seconds'] if r['gap_seconds'] is not None else '',cities[r['context']]])
         return '\ufeff'+out.getvalue()

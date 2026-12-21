@@ -27,13 +27,13 @@
     const head = table.createTHead().insertRow();
     for (const name of headings) head.append(el('th', '', name));
     const body = table.createTBody();
-    for (const { observed, day, kind, target } of rows) {
+    for (const { observed, day, kind, target, city } of rows) {
       const row = body.insertRow();
       row.className = 'update';
       const earlier = compact && !observed.startsWith(today);
       const time = (earlier ? shortDay(observed.slice(0,10)) + ' ' : '') + observed.slice(11,16);
       row.insertCell().textContent = time;
-      row.insertCell().textContent = t('多伦多', 'Toronto');
+      row.insertCell().textContent = window.visyCityLabel(city || 'Toronto');
       row.insertCell().textContent = dateLabel(day, !compact || day.slice(0,4) !== today.slice(0,4));
       row.insertCell().textContent = kinds[kind];
       if (!compact) row.insertCell().textContent = target ? t('是', 'Yes') : t('否', 'No');
@@ -68,6 +68,8 @@
     byId('latest-changes').replaceChildren(rows.length ? table(rows.slice(0, 3), today, true) : note(empty));
     filter.hidden = !ready;
     if (!ready) {
+      filter.onchange = null;
+      filter.replaceChildren();
       byId('weekly').replaceChildren(note(empty));
       byId('daily').replaceChildren(note(data
         ? t('开始监控后，可以看到今天新增、重新开放和关闭的日期数。', 'Start monitoring to see how many dates opened, reopened or closed today.')
@@ -96,7 +98,8 @@
     byId('daily').replaceChildren(data.checked_today === false && !days[6].events.length
       ? note(t('今天还没有完成检查。', 'No checks have finished today.')) : daily);
 
-    const selected = filter.value;
+    // The first option follows Toronto's current day. Keep a chosen past day if still in range.
+    const selected = filter.selectedIndex > 0 ? filter.value : null;
     filter.setAttribute('aria-label', t('查看哪一天', 'Select Day'));
     filter.replaceChildren(...days.map(({ day }) => new Option(dateLabel(day), day)).reverse());
     if (days.some(d => d.day === selected)) filter.value = selected;

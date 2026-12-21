@@ -24,13 +24,14 @@ root.lang = preferences('language') === 'en' ? 'en' : 'zh-CN';
 root.dataset.theme = preferences('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 const translations = Array.from(document.querySelectorAll('[data-en]'), el => [el, el.textContent]);
 function translate() {
-  document.title = t('Visy · 多伦多美国签证面谈助手','Visy · U.S. Visa Interviews In Toronto');
+  document.title = t('Visy · 加拿大美签面谈助手','Visy · U.S. Visa Interviews In Canada');
   for (const [el, zh] of translations) el.textContent = t(zh, el.dataset.en);
   window.paintVisyIcons();
   if (current && !stopped) {
     render(current, true);
     window.drawHistory(records, current.today);
     if (page === 'account') accountHints();
+    if (!$('date-error').hidden) showDateError();
   }
   window.syncVisyControls();
 }
@@ -155,6 +156,7 @@ function navigate(name) {
   $('shell').classList.toggle('setup-shell', guest);
   show('rail', !guest);
   show('guest-logo', guest);
+  show('guest-quit', !current?.configured && page !== 'closed');
   show('crumb', !guest);
   document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.id !== page; });
   document.querySelectorAll('.nav-item').forEach(el => {
@@ -190,7 +192,7 @@ function constraints() {
 function fillDates(s, move, editable) {
   const c = s.config;
   const key = JSON.stringify([s.account_id,c.email,c.earliest_date,c.latest_date,c.observation_latest_date,
-    c.interval_seconds,s.today,s.last_earlier_date,move,editable]);
+    c.interval_seconds,c.cities,s.current_visit?.city,s.today,s.last_earlier_date,move,editable]);
   if (formKey === key) return;
   formKey = key;
   const limit = move ? s.last_earlier_date : '';
@@ -201,18 +203,25 @@ function fillDates(s, move, editable) {
   $('latest').value = valid(c.latest_date) ? c.latest_date : '';
   $('through').value = c.observation_latest_date >= s.today ? c.observation_latest_date : '';
   $('interval').value = String(c.interval_seconds || 900);
-  for (const id of [...dateIds, 'interval']) $(id).disabled = !editable;
-  show('date-error', false);
+  window.setVisyCities(c.cities?.length ? c.cities : [s.current_visit?.city || 'Toronto']);
+  for (const id of [...dateIds, 'interval', 'cities']) $(id).disabled = !editable;
+  clearDateError();
   constraints();
 }
 for (const id of dateIds) $(id).onchange = () => {
   if (id === 'latest' && $('through').value < $('latest').value) $('through').value = $('latest').value;
-  show('date-error', false);
+  clearDateError();
   constraints();
 };
 
-function readDates() {
-  constraints();
+$('cities').onchange = clearDateError;
+
+function clearDateError() {
+  show('date-error', false);
+  for (const id of dateIds) $(id).removeAttribute('aria-invalid');
+}
+
+function showDateError() {
   const bad = dateIds.find(id => !$(id).validity.valid);
   if (bad) {
     const msg = bad === 'through' ? t('观测截止日期不能早于最晚面签日期。','Choose a cutoff on or after your last interview date.') :
@@ -220,12 +229,27 @@ function readDates() {
       t('请从今天起，依次选择最早和最晚可接受日期。','Choose the first and last dates you can attend, starting today.');
     set('date-error', msg);
     show('date-error', true);
-    const trigger = $(bad).closest('.field').querySelector('.picker-trigger');
-    trigger?.setAttribute('aria-invalid', 'true');
-    trigger?.focus();
+    $(bad).setAttribute('aria-invalid', 'true');
+    window.syncVisyControls();
+  }
+  return bad;
+}
+
+function readDates() {
+  constraints();
+  const bad = showDateError();
+  if (bad) {
+    $(bad).closest('.field').querySelector('.picker-trigger')?.focus();
     return;
   }
-  return {earliest_date:$('earliest').value, latest_date:$('latest').value,
+  const cities = window.getVisyCities();
+  if (!cities.length) {
+    set('date-error', t('请至少选择一个领馆。', 'Choose at least one interview location.'));
+    show('date-error', true);
+    $('cities-trigger').focus();
+    return;
+  }
+  return {cities, earliest_date:$('earliest').value, latest_date:$('latest').value,
     observation_latest_date:$('through').value, interval_seconds:Number($('interval').value)};
 }
 
@@ -256,14 +280,17 @@ function startReview(move) {
   const dates = readDates();
   if (!dates) return;
   const v = current.current_visit;
-  const rows = [[t('预约账号','Account'), current.config.email],[t('面谈地点','Consulate'), t('多伦多','Toronto') + ' · B2']];
-  if (move) rows.push([t('当前预约','Current Appointment'), v.date + ' · ' + v.time]);
-  rows.push([t('可以参加面谈的日期','Available Interview Dates'), dates.earliest_date + ' – ' + dates.latest_date],
+  const rows = [[t('预约账号','Account'), current.config.email]];
+  if (move) rows.push([t('当前预约（当地时间）','Current Visit (Local Time)'), [window.visyCityLabel(v.city), v.date, v.time].join(' · ')]);
+  rows.push([t('预约领馆','Interview Locations'), dates.cities.map(window.visyCityLabel).join(t('、', ', '))]);
+  rows.push([t('面签日期（当地时间）','Interview Dates (Local)'), dates.earliest_date + ' – ' + dates.latest_date],
     [t('观测截止日期','Check Dates Through'), dates.observation_latest_date],
     [t('检查间隔','Check Interval'), dates.interval_seconds / 60 + t(' 分钟',' min')]);
+  const changeLocation = move && dates.cities.some(city => city !== v.city);
+  const locationNote = changeLocation ? t('改签后，面签领馆可能会变更。', 'Your interview location may change. ') : '';
   review(move ? 'reschedule' : 'book', move ? t('找到更早的面谈时间，就自动改签吗？','Move Your Interview If An Earlier Date Opens?') : t('这些日期都方便去美签面谈吗？','Do These U.S. Visa Interview Dates Work For You?'),
-    move ? t('授权后，会为这份申请中的所有人尝试改到范围内最早可用的时间。不会先取消原预约。暂停或退出后需重新授权。','Approve an automatic move to the earliest opening in range for this group. Your original booking is never cancelled first. Pausing or quitting ends this approval.') :
-      t('启动后，会自动尝试预约范围内最早的面签时间。请确保这份申请中的所有人都能前往。','Starting allows automatic booking of the earliest opening in range for your group. Check that everyone can attend.'),
+    move ? locationNote + t('Visy 会尝试帮所有申请人改到范围内最早的空位，不会先取消原预约。暂停或退出后需重新授权。','Visy will try to move your group to the earliest opening in range without cancelling your appointment first. Pausing or quitting ends this approval.') :
+      t('启动后，Visy 会尝试预约范围内最早的面签时间。请确保所有申请人都能前往所选的每个领馆。','Starting allows automatic booking of the earliest opening in range for your group. Check that everyone can travel to each selected location.'),
     move ? t('授权并启动','Authorize & Start') : t('启动自动预约','Start Auto-Booking'), rows, dates);
 }
 
@@ -347,8 +374,9 @@ function homeState(s) {
   show('visit', !!visit);
   set('visit-label', receipt && state !== 'success' ? t('待确认的美签面谈时间','Interview Time Awaiting Confirmation') :
     state === 'success' ? t('官网已确认','Confirmed Appointment') : t('你原定的美签面谈时间','Your Current U.S. Visa Interview'));
-  set('visit-date', visit ? [visit.date, visit.time].filter(Boolean).join(' · ') : '');
-  set('visit-city', visit?.city === 'Toronto' ? t('多伦多','Toronto') : visit?.city || '');
+  set('visit-date', visit ? [visit.date, visit.time].filter(Boolean).join(' · ') +
+    (visit.time ? t('（当地时间）', ' local time') : '') : '');
+  set('visit-city', window.visyCityLabel(visit?.city));
   set('home-title', dashboardTitle(s, canMove, ready, moving, changed));
 
   const pause = t('暂停监控','Pause Monitoring');
@@ -376,8 +404,8 @@ function homeState(s) {
   if (ready || canMove) {
     key = canMove ? 'move' : 'book';
     label = canMove ? t('启动自动改签','Start Auto-Rescheduling') : t('启动自动预约','Start Auto-Booking');
-    detail = canMove ? t('选好你能去的日期。授权后，Visy 会尝试改到这段时间里最早的空位，不会先取消原预约。','Choose your dates. Once authorized, Visy will try the earliest opening without cancelling your original booking first.') :
-      t('选好日期和检查间隔。启动后，Visy 会尝试为所有申请人预约范围内最早的空位。','Choose the days you can attend. Once started, the earliest opening in range will be requested automatically.');
+    detail = canMove ? t('选好领馆和日期。官网允许跨馆改签时，Visy 也能帮你改到其他所选领馆，不会先取消原预约。','Choose locations and dates. Visy can move your interview to another selected location if the site allows it. It won’t cancel your appointment first.') :
+      t('选好领馆、日期和检查间隔。启动后，Visy 会尝试为所有申请人预约所选领馆中最早的空位。','Choose locations, dates and a check interval. Visy will try to book the earliest opening in range across the locations you select.');
     if (canMove) secondaries.push(['focus',focus],['stop',t('保留原预约并关闭窗口','Keep Appointment And Close Window')]);
   } else if (existing) {
     detail = t(s.message || '原预约已保留，请在官网核对。','The original appointment is unchanged. Check the location, date and time on the official site.');
@@ -386,7 +414,7 @@ function homeState(s) {
     key = s.running ? 'resume' : 'start';
     label = t('查找更早日期','Look For Earlier Dates');
     const old = changed && receipt?.original;
-    const prior = old ? t('原预约为 ','Previously booked for ') + old.date + ' · ' + old.time + t('。','. ') : '';
+    const prior = old ? t('原预约为 ','Previously booked for ') + [window.visyCityLabel(old.city), old.date, old.time].filter(Boolean).join(' · ') + t('（当地时间）。',' local time. ') : '';
     detail = prior + t('监控已停止。再次核对预约后，可以设置更早的日期范围。','Monitoring has stopped. Recheck the appointment to choose earlier dates.');
     if (s.running) secondaries.push(['focus',focus],['stop',close]);
   } else if (state === 'uncertain' || state === 'verifying') {
@@ -486,6 +514,7 @@ function render(s, force = false) {
   pageKey = nextKey;
   if (accountChanged) {
     if (!s.configured) {
+      window.setVisyCities([]);
       for (const id of [...dateIds, 'interval']) $(id).value = '';
       for (const id of ['visit-date','visit-city','last-check','detail']) set(id, '');
       window.syncVisyControls();

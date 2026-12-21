@@ -16,12 +16,12 @@ from test_helper import HTML, CONFIG
 class ReceiptRules(unittest.TestCase):
     def test_receipt_must_match_all_details(self):
         text='Consular Section Interview\n12 January, 2027, 09:00\nToronto'
-        self.assertTrue(engine.appointment_evidence(text,date(2027,1,12),'9:00 AM'))
-        self.assertFalse(engine.appointment_evidence(text,date(2027,1,13),'9:00 AM'))
-        self.assertFalse(engine.appointment_evidence(text,date(2027,1,12),'10:00'))
-        self.assertFalse(engine.appointment_evidence(text.replace('Toronto','Ottawa'),date(2027,1,12),'9:00 AM'))
-        self.assertFalse(engine.appointment_evidence('Date of Appointment January 12, 2027 09:00 Toronto',date(2027,1,12),'09:00'))
-        self.assertFalse(engine.appointment_evidence('No appointment scheduled\n'+text,date(2027,1,12),'09:00'))
+        self.assertTrue(engine.appointment_evidence(text,date(2027,1,12),'9:00 AM', 'Toronto'))
+        self.assertFalse(engine.appointment_evidence(text,date(2027,1,13),'9:00 AM', 'Toronto'))
+        self.assertFalse(engine.appointment_evidence(text,date(2027,1,12),'10:00', 'Toronto'))
+        self.assertFalse(engine.appointment_evidence(text.replace('Toronto','Ottawa'),date(2027,1,12),'9:00 AM', 'Toronto'))
+        self.assertFalse(engine.appointment_evidence('Date of Appointment January 12, 2027 09:00 Toronto',date(2027,1,12),'09:00', 'Toronto'))
+        self.assertFalse(engine.appointment_evidence('No appointment scheduled\n'+text,date(2027,1,12),'09:00', 'Toronto'))
     def test_time_formats(self):
         for a,b in [('9:00 AM','09:00'),('12:30 PM','12:30'),('12:15 am','00:15'),('13:45','13:45')]:
             self.assertEqual(engine.normalize_time(a),b)
@@ -98,12 +98,12 @@ class AccountTests(unittest.TestCase):
         worker.submit=MagicMock(return_value=True)
         for config in ({},{'auto_book':False},{'auto_book':'true'}):
             worker.c=config
-            self.assertFalse(worker.handle_target(target))
+            self.assertFalse(worker.handle_target(target, 'Toronto'))
             worker.submit.assert_not_called()
         worker.notify.assert_called()
         worker.c={'auto_book':True}
-        self.assertTrue(worker.handle_target(target))
-        worker.submit.assert_called_once_with(target)
+        self.assertTrue(worker.handle_target(target, 'Toronto'))
+        worker.submit.assert_called_once_with(target, 'Toronto')
 
 class HTTPTests(unittest.TestCase):
     def setUp(self):
@@ -358,15 +358,87 @@ class EngineBrowserTests(unittest.TestCase):
         self.assertFalse(self.worker.submit(date(2027,1,12)))
         self.assertIsNone(helper.read('submission.json'))
     def test_read_only_recovery(self):
+        self.load_calendar()
         record={'date':'2027-01-12','time':'09:00','city':'Toronto','status':'submitting'}
         helper.save('submission.json',record)
         self.page.set_content('<h1>Consular Section Interview</h1><p>Toronto January 12, 2027 9:00 AM</p>')
         self.assertTrue(self.worker.recover(record))
         self.assertEqual(helper.read('submission.json')['status'],'confirmed')
     def test_wrong_city_receipt_does_not_confirm(self):
+        self.load_calendar()
         record={'date':'2027-01-12','time':'09:00','city':'Toronto','status':'submitting'}
         self.page.set_content('<h1>Consular Section Interview</h1><p>Ottawa January 12, 2027 09:00</p>')
         self.assertFalse(self.worker.verify(record))
+    def test_first_receipt_requires_bound_application(self):
+        record=dict(date='2027-01-12',time='09:00',city='Toronto',status='submitting')
+        receipt='<h1>Appointment Confirmation</h1><p>Toronto January 12, 2027 09:00</p>'
+        self.html=receipt
+        for path in ('/fixture', '/en-ca/niv/schedule/999/appointment'):
+            self.page.goto(helper.ORIGIN+path)
+            self.assertFalse(self.worker.verify(record))
+        self.html=f'<article><a href="/en-ca/niv/schedule/999/appointment">Other</a>{receipt}</article>'
+        self.page.goto(helper.ORIGIN+'/en-ca/niv/groups')
+        self.assertFalse(self.worker.verify(record))
+        self.page.set_content(self.html.replace('999',CONFIG['schedule_id']))
+        self.assertTrue(self.worker.verify(record))
+
+    def test_pending_failed_or_conflicting_first_receipt_stays_locked(self):
+        self.load_calendar()
+        record=dict(date='2027-01-12',time='09:00',city='Toronto',status='submitting')
+        helper.save('submission.json',record)
+        for warning in ('Appointment pending','Submission failed','Appointment not confirmed','Confirm your appointment',
+                        'The selected appointment is no longer available','January 18, 2027 14:00',
+                        'Ottawa 09:00','<button>Confirm</button>',
+                        '<input id="appointments_consulate_appointment_date">'):
+            with self.subTest(warning=warning):
+                self.page.set_content('<h1>Appointment Confirmation</h1>'
+                                      '<p>Toronto January 12, 2027 09:00</p>'+warning)
+                self.assertFalse(self.worker.recover(record))
+                self.assertEqual(helper.read('submission.json'),record)
+                self.assertEqual(self.ctrl.update.call_args.kwargs['state'],'uncertain')
+
+    def test_legitimate_confirmation_prompt_is_not_a_receipt(self):
+        self.select()
+        self.page.locator('button').evaluate("""el=>el.onclick=()=>{
+            document.body.innerHTML='<h1>Confirm your appointment</h1><p>Toronto January 12, 2027 09:00</p>'+
+                '<button>Confirm Appointment</button>';
+            document.querySelector('button').onclick=()=>document.body.innerHTML=
+                '<h1>Appointment Confirmation</h1><p>Toronto January 12, 2027 09:00</p>'
+        }""")
+        self.assertTrue(self.worker.submit(date(2027,1,12)))
+        self.assertEqual(self.page.locator('h1').inner_text(),'Appointment Confirmation')
+        self.assertEqual(self.worker.record()['status'],'confirmed')
+
+    def test_wrong_first_confirmation_destination_is_never_clicked(self):
+        self.select()
+        self.page.locator('button').evaluate("""el=>el.onclick=()=>{
+            document.body.innerHTML='<h1>Appointment Confirmation</h1><p>Toronto January 12, 2027 09:00</p>'+
+                '<button formaction="/en-ca/niv/schedule/999/appointment">Confirm Appointment</button>';
+            document.querySelector('button').onclick=()=>document.body.dataset.sent='yes'
+        }""")
+        self.assertTrue(self.worker.submit(date(2027,1,12)))
+        self.assertIsNone(self.page.locator('body').get_attribute('data-sent'))
+        self.assertEqual(self.worker.record()['status'],'submitting')
+        self.assertEqual(self.ctrl.update.call_args.kwargs['state'],'uncertain')
+
+    def test_slot_loss_cannot_be_mistaken_for_first_receipt(self):
+        self.select()
+        self.page.locator('button').evaluate("""el=>el.onclick=()=>{
+            document.body.innerHTML='<h1>Appointment Confirmation</h1><p>Toronto January 12, 2027 09:00</p>'+
+                '<p>The selected appointment is no longer available</p>'
+        }""")
+        self.assertFalse(self.worker.submit(date(2027,1,12)))
+        self.assertIsNone(self.worker.record())
+        self.assertEqual(helper.read('last_submission.json')['status'],'rejected')
+
+    def test_changed_first_time_prevents_send(self):
+        self.select()
+        self.page.locator('select').last.evaluate('el=>el.onchange=()=>el.selectedIndex=0')
+        with self.assertRaises(engine.Intervention):
+            self.worker.submit(date(2027,1,12))
+        self.assertIsNone(self.worker.record())
+        self.assertIsNone(self.page.locator('body').get_attribute('data-submitted'))
+
     def test_stop_before_submit_prevents_write(self):
         self.select(); self.ctrl.stop_event.is_set.return_value=True
         with self.assertRaises(engine.Stopped): self.worker.submit(date(2027,1,12))

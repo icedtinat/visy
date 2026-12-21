@@ -10,4 +10,4 @@ Visy's particle effect was written for this application. Its visual references i
 
 ## Software Dependencies
 
-Visy uses Playwright and keyring, installed separately from [requirements.txt](requirements.txt). These dependencies and the browser they use retain their respective licenses.
+The source dashboard uses [Playwright and keyring](requirements.txt). The Mac app also bundles Python, the Playwright driver and Node runtime, PyObjC, and their supporting libraries. Build dependencies are listed in [macos/requirements-build.txt](macos/requirements-build.txt). License texts for bundled components are under `Contents/Resources/licenses/runtime` in Visy.app. Google Chrome is installed separately. Each third-party component retains its own license.

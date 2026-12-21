@@ -4,6 +4,29 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo('America/Toronto')
 
+# Canonical values cross the local API. Normalize only exact labels rendered by the site.
+CITIES = ('Toronto', 'Vancouver', 'Ottawa', 'Montreal', 'Calgary', 'Halifax', 'Quebec City')
+_CITY_NAMES = {city.casefold(): city for city in CITIES}
+_CITY_NAMES.update({'montréal': 'Montreal', 'québec city': 'Quebec City',
+                    'québec': 'Quebec City', 'quebec': 'Quebec City'})
+
+
+def canonical_city(label):
+    if not isinstance(label, str):
+        return None
+    return _CITY_NAMES.get(' '.join(label.split()).casefold())
+
+
+def selected_cities(config):
+    """Ordered destinations. Old single-city configurations retain their location."""
+    choices = config.get('cities', [config.get('city')])
+    if (not isinstance(choices, list) or not 1 <= len(choices) <= len(CITIES)
+            or any(not isinstance(city, str) or city not in CITIES for city in choices)
+            or len(set(choices)) != len(choices)):
+        raise ValueError('请至少选择一个可用的加拿大面签地点，不要重复选择。')
+    return choices.copy()
+
+
 def next_aligned_check(c, now=None, last_request=None):
     """Next local clock boundary, respecting the configured request spacing."""
     now = (now or datetime.now(TZ)).astimezone(TZ)
@@ -21,8 +44,8 @@ def next_aligned_check(c, now=None, last_request=None):
     raise ValueError('No scheduling boundary')
 
 def validate(c):
-    if c['city'] != 'Toronto' or c['visa_type'] != 'B2':
-        raise ValueError('此版本只支持 Toronto / B2。')
+    if c.get('city') not in selected_cities(c) or c['visa_type'] != 'B2':
+        raise ValueError('请选择加拿大的美国 B2 签证面签地点。')
     schedule=str(c.get('schedule_id'))
     discovering=not schedule and c.get('detect_only') is True and c.get('auto_book') is False
     if not discovering and not (schedule.isascii() and schedule.isdigit()):

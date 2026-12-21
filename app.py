@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import urlopen
 import helper
-from core import TZ, validate
+from core import CITIES, TZ, selected_cities, validate
 from engine import Worker, Stopped, normalize_time
 from observations import Observations
 
@@ -116,7 +116,7 @@ class Controller:
     def snapshot(self):
         with self.lock:
             c=helper.read('config.json',{})
-            config={k:c.get(k) for k in ('email',*DATE_FIELDS,'interval_seconds','auto_login_ack','auto_book','detect_only')}
+            config={k:c.get(k) for k in ('email','cities',*DATE_FIELDS,'interval_seconds','auto_login_ack','auto_book','detect_only')}
             receipt=None if discovering(c) else self.info.get('receipt')
             if receipt:
                 fields=('status','city','date','time','operation','at','confirmed_at')
@@ -185,6 +185,19 @@ class Controller:
                 raise ValueError('请选择每 5、15、30 或 60 分钟检查一次。')
             c.update(email=email,schedule_id=schedule_id,auto_book=auto_book,
                      interval_seconds=interval,priority_windows=[],auto_login_ack=data.get('auto_login_ack') is True)
+            if 'cities' in data:
+                choices=selected_cities(data)
+                if 'city' in data and data['city']!=choices[0]:
+                    raise ValueError('请重新核对面签地点。')
+                c.update(cities=choices,city=choices[0])
+            elif 'city' in data:
+                choices=selected_cities(data)
+                c.update(cities=choices,city=choices[0])
+            elif same_group and 'cities' in old:
+                choices=selected_cities(old)
+                c.update(cities=choices,city=choices[0])
+            elif same_group and old.get('city'):
+                c['city']=old['city']
             dates={k:data.get(k) for k in DATE_FIELDS}
             if detect:
                 c.update(detect_only=True,auto_book=False)
@@ -298,10 +311,9 @@ class Controller:
                     # Preserve the original unless a later submission now has its own lock.
                     if self.archived_receipt:
                         self.archived_receipt=False
-                        path=helper.PRIVATE/'submission.json'
-                        if not path.exists():
-                            (helper.PRIVATE/'reschedule_original.json').replace(path)
-                            self.info['receipt']=helper.read('submission.json')
+                        original=self._restore_original()
+                        if original:
+                            self.info['receipt']=original
                     self.persist()
             finally:
                 lock.close()
@@ -386,7 +398,31 @@ class Controller:
             if self.stop_event.wait(min(5,max(0,end-time.monotonic()))): raise Stopped()
         self.pulse()
 
+    @staticmethod
+    def _restore_original():
+        """Recover a confirmed receipt only for the same application and only before a new submission."""
+        path=helper.PRIVATE/'submission.json'
+        marker=helper.PRIVATE/'reschedule_owner.json'
+        if path.exists() or not marker.exists():
+            return None
+        config=helper.read('config.json',{})
+        if (not config.get('schedule_id') or not config.get('email')
+                or config.get('detect_only') is not True or config.get('auto_book') is not False
+                or helper.read(marker.name)!=receipt_owner(config)):
+            return None
+        original=helper.read('reschedule_original.json',{})
+        if original.get('status')!='confirmed':
+            return None
+        (helper.PRIVATE/'reschedule_original.json').replace(path)
+        marker.unlink(missing_ok=True)
+        return original
+
     def restore(self):
+        # A force quit or power loss can bypass the worker's normal cleanup.
+        original=self._restore_original()
+        if original:
+            self.update(state='paused',message='改签已中断，请重新核对原预约。',receipt=original,next_check=None)
+            return
         saved=helper.read('runtime.json',{})
         record=helper.read('submission.json')
         config=helper.read('config.json',{})
@@ -422,7 +458,7 @@ class Controller:
         c.update(auto_book=False,detect_only=True)
         helper.save('config.json',c)
         self.run_config=c
-        if not available or visit.get('city')!='Toronto':
+        if not available or visit.get('city') not in CITIES:
             return
         try:
             slot=datetime.strptime(visit['date']+' '+visit['time'],'%Y-%m-%d %H:%M')
@@ -448,7 +484,7 @@ class Controller:
         with self.lock:
             visit=self.info.get('current_visit')
             expected={'approved','approval_id','original','earliest_date','latest_date','interval_seconds'}
-            if (set(data) not in (expected,expected|{'observation_latest_date'}) or not self.enabled or not self.active() or self.stop_event.is_set()
+            if (set(data)-{'observation_latest_date','cities'}!=expected or not self.enabled or not self.active() or self.stop_event.is_set()
                     or self.info['state']!='existing' or not self.info.get('can_reschedule')
                     or not self.info.get('approval_id') or data.get('approval_id')!=self.info['approval_id']
                     or data.get('approved') is not True or data.get('original')!=visit
@@ -467,7 +503,10 @@ class Controller:
             interval=data.get('interval_seconds')
             if type(interval) is not int or interval not in (300,900,1800,3600):
                 raise ValueError('请选择每 5、15、30 或 60 分钟检查一次。')
-            config=dict(self.run_config,earliest_date=first.isoformat(),latest_date=last.isoformat(),
+            # Old clients can only move at the original post. A cross-city move needs explicit selection.
+            choices=selected_cities(data) if 'cities' in data else [visit['city']]
+            config=dict(self.run_config,cities=choices,city=choices[0],
+                        earliest_date=first.isoformat(),latest_date=last.isoformat(),
                         observation_latest_date=cutoff.isoformat(),interval_seconds=interval,priority_windows=[])
             validate(config)
             record=helper.read('submission.json')
@@ -486,6 +525,8 @@ class Controller:
         # On disk the configuration permits detection only. Approval lives in this worker.
         helper.save('config.json',saved)
         if record:
+            # Save ownership before the atomic rename. Approval itself stays in memory.
+            helper.save('reschedule_owner.json',receipt_owner(saved))
             (helper.PRIVATE/'submission.json').replace(helper.PRIVATE/'reschedule_original.json')
             self.archived_receipt=True
         helper.save('resume.json',{'active':False})
@@ -515,7 +556,8 @@ class Controller:
                     raise ValueError('已确认的预约不能解除提交保护。')
                 helper.save('last_submission.json',record); (helper.PRIVATE/'submission.json').unlink()
                 (helper.PRIVATE/'receipt_owner.json').unlink(missing_ok=True)
-            self.info.update(receipt=None,state='paused',message='已按你的核实结果解除提交锁。可重新启动监控。')
+            original=self._restore_original() if record and record.get('operation')=='reschedule' else None
+            self.info.update(receipt=original,state='paused',message='已按你的核实结果解除提交锁。请重新核对预约。')
 
 class Server(ThreadingHTTPServer):
     daemon_threads=True

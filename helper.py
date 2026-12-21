@@ -11,7 +11,7 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlparse
-from core import TZ, delay, eligible, validate
+from core import TZ, canonical_city, delay, eligible, selected_cities, validate
 
 ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / '.private'
@@ -20,6 +20,9 @@ ORIGIN = 'https://ais.usvisa-info.com'
 
 class Pause(Exception):
     pass
+
+class Unavailable(Pause):
+    """The website does not offer the requested city for this application."""
 
 class Backoff(Exception):
     pass
@@ -52,7 +55,7 @@ def notify(message):
     # Pass notification text as an argument, never interpolate executable AppleScript.
     import subprocess
     subprocess.run(['/usr/bin/osascript', '-e',
-        'on run argv\ndisplay notification (item 1 of argv) with title "Visy · 多伦多美签助手" sound name "Glass"\nend run',message],
+        'on run argv\ndisplay notification (item 1 of argv) with title "Visy · 加拿大美签助手" sound name "Glass"\nend run',message],
         capture_output=True, timeout=10, check=False)
 
 def keychain():
@@ -117,26 +120,137 @@ def available_dates(page):
             raise Pause('日历结构变化，请检查浏览器。') from None
     return result
 
-def inspect_calendar(page, c, observer=None, address_timeout=20000, *, read_only=False):
-    facility = page.locator('#appointments_consulate_appointment_facility_id')
+FACILITY = '#appointments_consulate_appointment_facility_id'
+ADDRESS = '#appointments_consulate_address'
+DATE_FIELD = '#appointments_consulate_appointment_date'
+TIME_FIELD = '#appointments_consulate_appointment_time'
+
+
+def current_city(page):
+    selected = page.locator(FACILITY + ' option:checked')
+    if selected.count() == 1:
+        return canonical_city(selected.inner_text())
+
+
+def location_matches(page, city):
+    address = page.locator(ADDRESS)
+    return bool(city and current_city(page) == city and address.is_visible()
+                and booking_status.location(address.inner_text()) == city)
+
+
+def choose_city(page, city, allow_switch):
+    """Select by the exact visible label, never by a hardcoded facility ID."""
+    facility = page.locator(FACILITY)
     facility.wait_for(state='visible')
-    current = facility.locator('option:checked').inner_text().strip()
-    if current != 'Toronto':
-        if read_only or 'reschedule' in c:
-            raise Pause('当前领馆与已有预约不一致，已停止查询。')
-        # Wait for the visible address to update; a changed select alone is not evidence.
-        facility.select_option(label='Toronto')
+    options = facility.locator('option').evaluate_all("""rows => rows.map(o => ({
+        text: o.textContent, label: o.label, value: o.value,
+        enabled: !!o.value && !o.matches(':disabled') && !o.closest('[hidden], [aria-hidden="true"]')
+            && getComputedStyle(o).display !== 'none' && getComputedStyle(o).visibility === 'visible'
+    }))""")
+    choices = [row for row in options if row['enabled'] and canonical_city(row['label']) == city]
+    if not choices or not facility.is_enabled():
+        raise Unavailable(f'{city} 暂时无法在这份申请中选择。')
+    if (len(choices) != 1 or canonical_city(choices[0]['text']) != city or
+            sum(row['value'] == choices[0]['value'] for row in options) != 1):
+        raise Pause('官网的领馆选项不明确，请核对所选地点。')
+    if facility.input_value() == choices[0]['value']:
+        return False
+    if not allow_switch:
+        raise Pause('当前领馆与已有预约不一致，已停止查询。')
+    facility.select_option(value=choices[0]['value'])
+    return True
+
+
+def snapshot_choices(page, selector):
+    # A newly displayed address alone does not prove the old dates/times were replaced.
+    return page.evaluate_handle("""selector => ({
+        selector, nodes: [...document.querySelectorAll(selector)].map(n => [n, n.outerHTML])
+    })""", selector)
+
+
+def require_refresh(page, previous, timeout):
     try:
-        page.locator('#appointments_consulate_address').filter(has_text='Toronto').wait_for(timeout=address_timeout)
+        page.wait_for_function("""({selector, nodes}) => {
+            const current = [...document.querySelectorAll(selector)];
+            return !current.some(n => nodes.some(([old, html]) => old === n && n.outerHTML === html));
+        }""", arg=previous, timeout=timeout)
     except Exception:
         check_blockers(page)
-        raise RuntimeError('多伦多地址尚未加载或会话已过期；重新加载并核对后再读取日历。') from None
+        raise Pause('无法确认官网已更新所选地点的日期或时段，请在官网核对。') from None
+
+
+def calendar_view(page):
+    # A month header can outlive its rows while the next city or page loads.
+    return page.evaluate("""() => {
+        const el = document.querySelector('#ui-datepicker-div');
+        const busy = '[aria-busy="true"], .loading, .spinner, [role="progressbar"]';
+        if (!el?.getClientRects().length || el.closest(busy) ||
+            [...el.querySelectorAll(busy)].some(n => n.getClientRects().length)) return null;
+        const headings = [...el.querySelectorAll('.ui-datepicker-month, .ui-datepicker-year')];
+        const cells = [...el.querySelectorAll('td')];
+        if (!headings.length || !cells.length) return null;
+        return [headings.map(n => n.textContent.trim()), cells.map(n =>
+            [n.dataset.year, n.dataset.month, n.textContent.trim(), !!n.querySelector('a'),
+             n.classList.contains('ui-datepicker-unselectable')])];
+    }""")
+
+
+def settled_calendar(page, previous_headings, timeout):
+    deadline = time.monotonic() + timeout / 1000
+    prior = None
+    while time.monotonic() < deadline:
+        view = calendar_view(page)
+        if view and view[0] != previous_headings and view == prior:
+            return view
+        prior = view
+        page.wait_for_timeout(min(180, timeout / 4))
     check_blockers(page)
-    page.locator('#appointments_consulate_appointment_date').click()
-    page.locator('#ui-datepicker-div').wait_for(state='visible')
+    raise Pause('面签日历仍在更新，请在官网核对。')
+
+
+def inspect_calendar(page, c, observer=None, address_timeout=20000, *, read_only=False,
+                     allow_switch=False, checkpoint=None, expected=None):
+    city = c['city']
+    if city not in selected_cities(c) or not booking_status.on_calendar(page, c['schedule_id']):
+        raise Pause('请核对此次申请和面签地点。')
+    check_blockers(page)
+    previous = snapshot_choices(page, '#ui-datepicker-div td[data-year][data-month] a')
+    try:
+        switched = choose_city(page, city, allow_switch or (not read_only and 'reschedule' not in c))
+        # Wait for a visible address matching the destination, including accented names.
+        try:
+            deadline = time.monotonic() + address_timeout / 1000
+            while not location_matches(page, city):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError
+                page.wait_for_timeout(100)
+        except Exception:
+            check_blockers(page)
+            raise RuntimeError('未加载所选地点的地址，请重新核对官网。') from None
+        check_blockers(page)
+        if checkpoint:
+            checkpoint()
+        page.locator(DATE_FIELD).click()
+        page.locator('#ui-datepicker-div').wait_for(state='visible')
+        if switched:
+            require_refresh(page, previous, address_timeout)
+    finally:
+        previous.dispose()
+
+    def verify_location():
+        if checkpoint:
+            checkpoint()
+        if not booking_status.on_calendar(page, c['schedule_id']) or not location_matches(page, city):
+            raise Pause('读取日历时申请或领馆已变更，请核对官网。')
+
     # Observation horizon is independent of the booking deadline.
+    previous_headings = None
     for _ in range(26):
+        view = settled_calendar(page, previous_headings, address_timeout)
+        verify_location()
         dates = available_dates(page)
+        if calendar_view(page) != view:
+            raise Pause('读取期间日历发生变化，请再核对一次。')
         if observer:
             years_seen=page.locator('#ui-datepicker-div .ui-datepicker-year').all_text_contents()
             months_seen=page.locator('#ui-datepicker-div .ui-datepicker-month').all_text_contents()
@@ -146,11 +260,21 @@ def inspect_calendar(page, c, observer=None, address_timeout=20000, *, read_only
             scopes=[f'{int(y):04}-{month_names.index(m)+1:02}' for y,m in zip(years_seen,months_seen)]
             observer(scopes,list(dates))
         candidates = eligible(dates, c)
-        event('calendar_checked', dates=[d.isoformat() for d in sorted(dates)])
+        event('calendar_checked', city=city, dates=[d.isoformat() for d in sorted(dates)])
         if candidates:
             target = candidates[0]
+            if expected is not None and target != expected:
+                return None
             if not read_only:
-                dates[target].click()
+                verify_location()
+                before = snapshot_choices(page, TIME_FIELD + ' option:not([value=""]):enabled') if switched else None
+                try:
+                    dates[target].click()
+                    if before is not None:
+                        require_refresh(page, before, address_timeout)
+                finally:
+                    if before is not None:
+                        before.dispose()
             return target
         years = page.locator('#ui-datepicker-div .ui-datepicker-year').all_text_contents()
         months = page.locator('#ui-datepicker-div .ui-datepicker-month').all_text_contents()
@@ -167,6 +291,7 @@ def inspect_calendar(page, c, observer=None, address_timeout=20000, *, read_only
         nxt = page.locator('#ui-datepicker-div .ui-datepicker-next:not(.ui-state-disabled)')
         if not nxt.count():
             return None
+        previous_headings = view[0]
         nxt.click()
     raise Pause('日历月份与目标范围不一致，请人工检查。')
 
@@ -195,14 +320,14 @@ def submit(page, c, target, dry_run):
     options = time_field.locator('option').evaluate_all('(options) => options.filter(o => o.value && !o.disabled).map(o => ({value:o.value,text:o.textContent}))')
     time_field.select_option(options[0]['value'])
     trusted(page)
-    city = page.locator('#appointments_consulate_appointment_facility_id option:checked').inner_text().strip()
+    city = c['city']
     actual_date = page.locator('#appointments_consulate_appointment_date').input_value()
-    if city != 'Toronto' or actual_date != target.isoformat() or not eligible([target], c):
+    if city not in selected_cities(c) or actual_date != target.isoformat() or not eligible([target], c):
         raise Pause('提交前日期或地点校验失败。')
-    if not page.locator('#appointments_consulate_address').filter(has_text='Toronto').is_visible():
-        raise Pause('提交前无法确认多伦多领馆地址。')
+    if not location_matches(page, city):
+        raise Pause('提交前无法确认所选领馆地址。')
     if dry_run or not c['auto_book']:
-        notify('找到符合条件的日期：' + target.isoformat() + '。检查模式不会提交。')
+        notify(city + ' 找到符合条件的日期：' + target.isoformat() + '。检查模式不会提交。')
         return True
     button = page.get_by_role('button', name='Schedule Appointment', exact=True)
     if not button.is_enabled():
@@ -210,7 +335,7 @@ def submit(page, c, target, dry_run):
     require_first_booking(page, c)
     # Durable write BEFORE click: no automatic retry after an ambiguous submission.
     save('submission.json', {'status':'submitted_unverified', 'date':target.isoformat(),
-                            'time':options[0]['text'], 'city':'Toronto', 'at':datetime.now(TZ).isoformat()})
+                            'time':options[0]['text'], 'city':city, 'at':datetime.now(TZ).isoformat()})
     event('submission_started', date=target.isoformat())
     button.click(no_wait_after=True)
     notify('已点击预约。请检查浏览器确认页；程序已停止自动提交，避免重复预约。')
@@ -224,6 +349,8 @@ def run(dry_run=False):
     if c.get('detect_only') or 'reschedule' in c:
         raise Pause('请在 Visy 里核对账号并选择可接受的日期。')
     validate(c)
+    if len(selected_cities(c)) > 1:
+        raise Pause('请选择 Visy 桌面版或运行 python app.py --open 进行多领馆监控。')
     if read('submission.json'):
         raise Pause('存在预约提交记录。请先在官网确认结果，再运行 resolve；不会重复提交。')
     lock = (PRIVATE / 'run.lock').open('w')
@@ -320,7 +447,7 @@ def resolve():
 def main():
     os.umask(0o077)
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
-    parser = argparse.ArgumentParser(description='多伦多 B2 本地预约助手')
+    parser = argparse.ArgumentParser(description='加拿大 B2 本地预约助手')
     parser.add_argument('command', choices=['setup','run','check','status','resolve','forget-password'])
     args = parser.parse_args()
     try:

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="__CSRF__">
-  <title>Visy · 多伦多美国签证面谈助手</title>
+  <title>Visy · 加拿大美签面谈助手</title>
   <link rel="icon" type="image/png" href="/icons/visy.png">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/effects.js"></script>
@@ -44,12 +44,12 @@
       <section id="welcome" data-page hidden>
         <div class="intro">
           <div class="intro-copy">
-            <div class="scope"><span data-en="Toronto · U.S. B2 Visitor Visa">多伦多 · 美国 B2 签证</span></div>
+            <div class="scope"><span data-en="Canada · U.S. B2 Visitor Visa">加拿大 · 美国 B2 签证</span></div>
             <h1><span data-en="Let Your Mac Watch For U.S. Visa Interviews">预约美签面谈，&#10;不用天天刷官网</span></h1>
-            <p class="lead"><span data-en="Choose when you can get to Toronto. Visy can look for your first interview or help move an existing appointment to an earlier day.">选好去多伦多面签的日期范围，Visy 会帮你查找空位。已有预约时，也能帮你找更早的时间。</span></p>
+            <p class="lead"><span data-en="Choose where and when you can attend an interview in Canada. Visy can look for your first interview or help move an existing appointment to an earlier day.">选好你能去的加拿大领馆和面签日期范围，Visy 会帮你查找空位。已有预约时，也能帮你找更早的时间。</span></p>
             <ol class="quick-steps">
               <li><strong><span data-en="Check Your Appointment Status">先看看有没有预约</span></strong><p><span data-en="Sign in with your email and password. Visy will find your application.">用官网邮箱和密码登录，Visy 会自动查找你的申请。</span></p></li>
-              <li><strong><span data-en="Choose Days That Work For You">设置面签日期范围</span></strong><p><span data-en="Set the first and last days you can attend and how often to check.">填好最早和最晚能去的日期，选多久查一次。</span></p></li>
+              <li><strong><span data-en="Choose Locations And Dates">选择领馆和面签日期</span></strong><p><span data-en="Pick one or more Canadian cities, a date range and a check interval.">可选一个或多个城市，再设置日期范围和检查间隔。</span></p></li>
               <li><strong><span data-en="Let Visy Try To Book An Opening">有合适的空位就尝试预约</span></strong><p><span data-en="Keep your Mac awake and online. Moving an existing appointment requires your approval.">启动后保持电脑联网、唤醒。改签前会单独征得你的授权。</span></p></li>
             </ol>
             <div class="actions">
@@ -60,7 +60,7 @@
           </div>
           <div class="calendar-art" aria-hidden="true">
             <div class="calendar-paper">
-              <div class="row"><span data-icon="calendar"></span><span data-en="Toronto">多伦多</span></div>
+              <div class="row"><span data-icon="calendar"></span><span data-en="Canada">加拿大</span></div>
               <strong id="month"></strong><div class="month-week" id="week"></div><div class="month-dates" id="days"></div>
               <div class="date-key"><span></span><span data-en="Today">今天</span></div>
             </div>
@@ -98,7 +98,7 @@
         </div>
       </section>
       <section id="home" data-page hidden>
-        <div class="row"><div><h1 id="home-title"></h1></div><span class="muted"><span data-en="Toronto">多伦多</span> · B2</span></div>
+        <div class="row"><div><h1 id="home-title"></h1></div><span class="muted"><span data-en="Canada">加拿大</span> · B2</span></div>
         <div class="panel monitor spaced"><div class="pref-editor">
           <div class="move-visit" id="visit" hidden><div>
             <span class="guide-icon" data-icon="calendar"></span>
@@ -118,6 +118,19 @@
             <div class="actions" id="extra" hidden></div>
           </div>
           <form id="preferences" novalidate hidden>
+            <div class="field cities-field">
+              <label for="cities"><span data-en="Interview Locations">预约领馆</span></label>
+              <select id="cities" multiple required>
+                <option value="Toronto" data-en="Toronto" selected>多伦多</option>
+                <option value="Vancouver" data-en="Vancouver">温哥华</option>
+                <option value="Ottawa" data-en="Ottawa">渥太华</option>
+                <option value="Montreal" data-en="Montreal">蒙特利尔</option>
+                <option value="Calgary" data-en="Calgary">卡尔加里</option>
+                <option value="Halifax" data-en="Halifax">哈利法克斯</option>
+                <option value="Quebec City" data-en="Quebec City">魁北克市</option>
+              </select>
+              <small id="cities-help" data-en="Select one or more locations. For the same date, the first location you select has priority.">可多选，至少保留一个领馆。同一天有空位时，优先选你先勾选的领馆。</small>
+            </div>
             <div class="preference-fields">
               <div class="field"><label for="earliest"><span data-en="Earliest Acceptable Date">最早可接受日期</span></label><input id="earliest" type="date" required></div>
               <div class="field"><label for="latest"><span data-en="Latest Acceptable Date">最晚可接受日期</span></label><input id="latest" type="date" required></div>
@@ -141,7 +154,7 @@
         <div class="row"><div><h1><span data-en="When Did U.S. Visa Interviews Open Up?">最近什么时候有美签面谈空位？</span></h1></div>
           <a class="button" href="/api/observations.csv" id="export" download="visy.csv" hidden><span data-en="Export CSV">导出 CSV</span></a></div>
         <div class="panel spaced"><h2><span data-en="New And Reopened Dates By Day">过去 7 天新增和重新开放的日期</span></h2>
-          <div id="weekly"></div><p class="muted"><span data-en="Past seven days, by the Toronto time when each change was seen. A date can have multiple interview times.">过去七天，按首次看到变化的多伦多当地时间统计。一个日期可能有多个面签时段。</span></p></div>
+          <div id="weekly"></div><p class="muted"><span data-en="Checks use Toronto time. Interview dates use local consulate time. The same date at two locations counts twice.">检查时间按多伦多时间显示，面签日期按领馆当地日期显示。同一天在不同领馆开放，会分别计数。</span></p></div>
         <div class="panel spaced"><div class="row"><h2><span data-en="When Did Availability Change?">按小时查看这一天的变化</span></h2><select id="day-filter"></select></div>
           <div id="hours"></div><div id="changes"></div></div>
       </section>
@@ -155,8 +168,8 @@
               <button class="button" id="forget"><span data-en="Disconnect Account">断开账号</span></button>
             </div>
           </div>
-          <div class="panel"><h2><span data-en="Do Checks Continue If I Close This Tab?">关掉网页后还会检查吗？</span></h2>
-            <p><span data-en="Closing this tab leaves the local service running. Quitting the app, shutting down or sleeping interrupts checks.">关闭这个标签页后，本机服务仍可继续运行。退出应用、关机或休眠会中断检查。</span></p>
+          <div class="panel"><h2><span data-en="Can I Minimize Visy?">最小化窗口后还会检查吗？</span></h2>
+            <p><span data-en="Yes. Keep Visy and the appointment window open. Quitting, shutting down or sleeping interrupts checks.">可以。请保持 Visy 和预约官网窗口打开。退出应用、关机或休眠会中断检查。</span></p>
             <button class="button" data-quit><span data-en="Quit App">退出应用</span></button>
           </div>
         </div>
@@ -167,10 +180,10 @@
         <ol class="quick-steps">
           <li><strong><span data-en="Check Whether You Already Have An Appointment">登录官网，查查有没有预约</span></strong>
             <p><span data-en="Enter your email and password. Visy finds your application and checks for an interview. If prompted, complete verification or open the right application on the official site, then return to Visy.">输入预约官网的邮箱和密码。Visy 会自动查找申请，检查是否已有预约。如需验证或选择申请，请在官网窗口完成，再回到 Visy 继续。</span></p></li>
-          <li><strong><span data-en="Set Your Interview Dates">设置面签日期范围</span></strong>
-            <p><span data-en="Choose the first and last days you can attend. Check Dates Through sets how far ahead to record availability. For a change, choose dates before your appointment.">选出你能去的最早和最晚日期。观测截止日期决定日历记录到哪一天。已有预约时，只能选比原预约更早的日期。</span></p></li>
+          <li><strong><span data-en="Choose Interview Locations And Dates">选择领馆和面签日期</span></strong>
+            <p><span data-en="Pick one or more locations allowed by the official site and the dates you can attend. Check Dates Through sets how far ahead to record availability. For a change, choose dates before your appointment.">在官网允许的领馆中选一个或多个，再选最早和最晚能去的日期。观测截止日期决定日历记录到哪一天。已有预约时，只能选比原预约更早的日期。</span></p></li>
           <li><strong><span data-en="Review Your Dates And Start Monitoring">核对日期，让电脑帮你等空位</span></strong>
-            <p><span data-en="Review the dates and start. The app tries the earliest opening in range. Rescheduling requires approval and never cancels your original appointment first. Monitoring stops on success.">核对后启动。助手会尝试预约范围内最早可用的时间。改签需单独授权，不会先取消原预约。成功后自动停止。</span></p></li>
+            <p><span data-en="Check your locations and dates, then start. Visy looks for the earliest opening across your selected locations. Rescheduling requires approval and never cancels your original appointment first. Monitoring stops on success.">核对领馆和日期后启动。Visy 会在所选领馆中查找范围内最早的空位。改签需单独授权，不会先取消原预约。成功后自动停止。</span></p></li>
         </ol>
         <div class="panel spaced"><h2><span data-en="Why Am I Still Waiting After Several Days?">已经查了好几天，为什么还没约到？</span></h2>
           <p><span data-en="Openings depend on the consulate. Someone else may take a time between checks. There’s no guaranteed wait time. Stay online, keep your computer awake and leave the app running.">只有领馆放出合适的名额才能预约。两次检查之间名额也可能被约走，无法保证何时成功。请保持联网，别让电脑休眠或退出应用。</span></p>
@@ -178,8 +191,12 @@
         </div>
         <div class="actions"><button class="button primary" id="guide-next"></button><button class="button" data-back><span data-en="Back">返回</span></button></div>
       </section>
-      <section id="closed" data-page hidden><h1><span data-en="Monitoring Has Stopped">已停止监控</span></h1><p><span data-en="You can close this tab. Check your monitoring status when you reopen the app.">可以关闭这个标签页。下次启动后，请重新核对监控状态。</span></p></section>
-      <footer class="footer"><span><span data-en="Personal Use · Runs Locally">个人自用 · 在本机运行</span></span><span data-en="Toronto Local Time">多伦多当地时间</span></footer>
+      <section id="closed" data-page hidden><h1><span data-en="Monitoring Has Stopped">已停止监控</span></h1><p><span data-en="Check your monitoring status when you reopen Visy.">下次打开 Visy 时，请重新核对监控状态。</span></p></section>
+      <footer class="footer">
+        <span data-en="Personal Use · Runs Locally">个人自用 · 在本机运行</span>
+        <span data-en="Checks Use Toronto Time">检查时间按多伦多时间显示</span>
+        <button type="button" id="guest-quit" class="link" data-quit hidden><span data-en="Quit App">退出应用</span></button>
+      </footer>
     </div>
   </main>
 </div>

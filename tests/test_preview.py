@@ -109,7 +109,7 @@ class DesktopTests(unittest.TestCase):
             else:
                 self.monitoring()
         elif path == '/api/reschedule':
-            self.status['config'].update({k: data[k] for k in DATES})
+            self.status['config'].update({k: data[k] for k in (*DATES, 'cities')})
             self.monitoring(rescheduling=True)
         elif path == '/api/stop':
             self.status.update(state='paused', running=False, next_check=None,
@@ -174,10 +174,11 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.posts)
 
     def test_primary_buttons_in_both_themes(self):
+        self.page.emulate_media(reduced_motion='no-preference')
         self.load('#welcome')
         palettes = {
-            'light': ('rgb(32, 33, 31)', 'rgb(250, 250, 247)', 'rgb(52, 53, 51)'),
-            'dark': ('rgb(238, 238, 231)', 'rgb(23, 25, 23)', 'rgb(221, 221, 216)'),
+            'light': ('rgb(32, 32, 32)', 'rgb(255, 255, 255)', 'rgb(52, 52, 52)'),
+            'dark': ('rgb(255, 255, 255)', 'rgb(23, 23, 23)', 'rgb(237, 237, 237)'),
         }
         for selector in ('#get-started', '#connect', '#monitor'):
             button = self.find(selector)
@@ -189,6 +190,7 @@ class DesktopTests(unittest.TestCase):
                     expect(button).to_be_enabled()
                     expect(button).to_have_css('opacity', '1')
                     expect(button).to_have_css('color', foreground)
+                    self.assertNotIn('background', button.evaluate('b => getComputedStyle(b).transitionProperty'))
                     expect(button).to_have_css('background-color', background)
                     button.hover()
                     expect(button).to_have_css('background-color', hover)
@@ -222,6 +224,45 @@ class DesktopTests(unittest.TestCase):
                 expect(self.find('#password-error')).to_contain_text(re.compile(password, re.I))
                 expect(self.find('#password')).to_have_attribute('aria-invalid', 'true')
                 self.assertEqual(self.posts, [])
+
+    def test_guest_quit_is_available_before_setup_and_can_be_cancelled(self):
+        self.page.set_viewport_size(dict(width=320, height=740))
+        self.load('#welcome')
+        expect(self.find('#guest-quit')).to_have_text('退出应用')
+        self.click('#guest-quit')
+        self.click('#cancel')
+        self.assertFalse(self.posts)
+        self.click('[data-theme-toggle]')
+        self.click('[data-lang]')
+        self.click('#get-started')
+        expect(self.find('#guest-quit')).to_have_text('Quit App')
+        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 320)
+        self.click('#guest-quit')
+        expect(self.find('#confirm')).to_have_text('Stop & Quit')
+        self.click('#confirm')
+        expect(self.find('#closed')).to_be_visible()
+        expect(self.find('#guest-quit')).to_be_hidden()
+        self.assertEqual(self.posts, [('/api/quit', {})])
+
+    def test_date_validation_switches_language_without_moving_focus(self):
+        for move in (False, True):
+            with self.subTest(move=move):
+                self.status = (snapshot('existing', True, current_visit=ORIGINAL,
+                                        last_earlier_date=day(9), can_reschedule=True,
+                                        approval_id='single-use-approval') if move else snapshot('unbooked'))
+                self.load()
+                self.click('#monitor')
+                expect(self.find('#date-error')).to_contain_text('今天')
+                self.click('[data-lang]')
+                expect(self.find('#date-error')).to_contain_text('today')
+                expect(self.find('[data-lang]')).to_be_focused()
+                expect(self.find('.picker-trigger[aria-invalid=true]')).to_have_count(1)
+                self.click('[data-lang]')
+                expect(self.find('#date-error')).to_contain_text('今天')
+                self.set_dates()
+                expect(self.find('#date-error')).to_be_hidden()
+                expect(self.find('.picker-trigger[aria-invalid=true]')).to_have_count(0)
+        self.assertFalse(self.posts)
 
     def test_saved_password_can_be_reused_only_for_same_email(self):
         self.status = snapshot('unbooked')
@@ -266,6 +307,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(config['password'], 'fixture-password')
         self.assertFalse(config.get('auto_login_ack'))
         self.assertNotIn('schedule_id', config)
+        self.assertNotIn('cities', config)
         expect(self.find('#password')).to_have_value('')
         for field in ('earliest', 'latest'):
             expect(self.find('#' + field)).to_have_value('')
@@ -284,6 +326,7 @@ class DesktopTests(unittest.TestCase):
         job = self.posts[2][1]
         self.assertEqual({k: job[k] for k in DATES}, DATES)
         self.assertTrue(job['auto_book'])
+        self.assertEqual(job['cities'], ['Toronto'])
         self.assertFalse(job.get('detect_only'))
         self.assertFalse(job.get('password'))
         self.assertNotIn('schedule_id', job)
@@ -293,6 +336,87 @@ class DesktopTests(unittest.TestCase):
         storage = self.page.evaluate("JSON.stringify([localStorage, sessionStorage, location.href])")
         for value in ('fixture-password', EMAIL):
             self.assertNotIn(value, storage)
+
+    def test_location_picker_saves_in_click_order_for_first_appointment(self):
+        self.status = snapshot('unbooked')
+        self.load()
+        self.set_dates()
+        trigger = self.find('#cities-trigger')
+        menu = self.find('#cities-menu')
+        expect(trigger).to_have_text('多伦多')
+        trigger.click()
+        expect(menu).to_have_attribute('aria-multiselectable', 'true')
+        expect(menu.locator('[role=option]')).to_have_count(7)
+        toronto = menu.locator('[data-city=Toronto]')
+        expect(toronto).to_have_attribute('aria-disabled', 'true')
+        self.page.keyboard.press('Space')
+        expect(toronto).to_have_attribute('aria-selected', 'true')
+        self.page.keyboard.press('ArrowDown')
+        self.page.keyboard.press('Space')
+        vancouver = menu.locator('[data-city=Vancouver]')
+        expect(vancouver).to_have_attribute('aria-selected', 'true')
+        expect(vancouver).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        toronto.click()
+        menu.locator('[data-city=Halifax]').click()
+        menu.locator('[data-city=Calgary]').click()
+        self.page.keyboard.press('Escape')
+        expect(trigger).to_be_focused()
+        expect(menu).to_be_hidden()
+        self.click('[data-lang]')
+        expect(trigger.locator('.city-chip')).to_have_text(['Vancouver', 'Halifax', 'Calgary'])
+        trigger.click()
+        self.click('#home-title')
+        expect(menu).to_be_hidden()
+        self.click('#monitor')
+        expect(self.find('#values')).to_contain_text('Vancouver, Halifax, Calgary')
+        self.click('#confirm')
+        expect(trigger).to_be_disabled()
+        self.assertEqual(self.posts[0][1]['cities'], ['Vancouver', 'Halifax', 'Calgary'])
+        self.load()
+        expect(trigger).to_be_disabled()
+        expect(trigger.locator('.city-chip')).to_have_text(['Vancouver', 'Halifax', 'Calgary'])
+
+    def test_reschedule_locations_are_separate_from_current_appointment(self):
+        original = dict(ORIGINAL, city='Vancouver')
+        self.status = snapshot('existing', True, current_visit=original,
+                               last_earlier_date=day(9), can_reschedule=True, approval_id='approved')
+        self.status['config']['cities'] = None
+        self.load()
+        self.set_dates()
+        expect(self.find('#visit-city')).to_have_text('温哥华')
+        expect(self.find('#cities-trigger')).to_have_text('温哥华')
+        self.click('#cities-trigger')
+        for city in ('Quebec City', 'Ottawa', 'Vancouver'):
+            self.click(f'#cities-menu [data-city="{city}"]')
+        self.page.keyboard.press('Escape')
+        self.click('#monitor')
+        expect(self.find('#values')).to_contain_text('温哥华 · ' + day(10))
+        expect(self.find('#values')).to_contain_text('魁北克市、渥太华')
+        expect(self.find('#review-note')).to_contain_text('面签领馆可能会变更')
+        self.click('#confirm')
+        expect(self.find('#cities-trigger')).to_be_disabled()
+        self.assertEqual(self.posts, [('/api/reschedule', dict(
+            approved=True, approval_id='approved', original=original, cities=['Quebec City', 'Ottawa'], **DATES))])
+        expect(self.find('#visit-city')).to_have_text('温哥华')
+        expect(self.find('#cities-trigger .city-chip')).to_have_text(['魁北克市', '渥太华'])
+
+    def test_locations_fit_narrow_screen_and_dark_theme(self):
+        self.status = snapshot('unbooked')
+        self.page.set_viewport_size(dict(width=340, height=650))
+        self.load()
+        self.click('[data-theme-toggle]')
+        self.click('[data-lang]')
+        self.click('#cities-trigger')
+        for city in ('Vancouver', 'Ottawa', 'Montreal', 'Calgary', 'Halifax', 'Quebec City'):
+            self.click(f'#cities-menu [data-city="{city}"]')
+        expect(self.find('#cities-menu [aria-selected=true]')).to_have_count(7)
+        expect(self.find('#cities-trigger .city-chip')).to_have_count(7)
+        box = self.find('#cities-menu').bounding_box()
+        self.assertGreaterEqual(box['x'], 0)
+        self.assertLessEqual(box['x'] + box['width'], 340)
+        self.assertTrue(self.find('#cities-trigger').evaluate('e => e.scrollWidth <= e.clientWidth'))
+        self.page.keyboard.press('Escape')
+        self.assertFalse(self.posts)
 
     def test_reschedule_only_earlier_and_only_once(self):
         self.existing()
@@ -304,13 +428,14 @@ class DesktopTests(unittest.TestCase):
         self.click('#monitor')
         expect(self.find('#confirm')).to_have_text('授权并启动')
         expect(self.find('#values')).to_contain_text('09:30')
+        expect(self.find('#review-note')).not_to_contain_text('面签领馆可能会变更')
         self.click('#cancel')
         self.assertEqual(self.posts, [])
         self.click('#monitor')
         self.click('#confirm')
         expect(self.find('#monitor')).to_contain_text('暂停监控')
         self.assertEqual(self.posts, [('/api/reschedule', dict(
-            approved=True, approval_id='single-use-approval', original=ORIGINAL, **DATES))])
+            approved=True, approval_id='single-use-approval', original=ORIGINAL, cities=['Toronto'], **DATES))])
         self.click('#monitor')
         expect(self.find('#monitor')).not_to_contain_text('暂停监控')
         self.load()
@@ -367,9 +492,11 @@ class DesktopTests(unittest.TestCase):
     def test_confirmed_receipt_keeps_original_and_new_time_separate(self):
         self.status = snapshot('success')
         self.status['receipt'] = dict(operation='reschedule', original=ORIGINAL,
-                                      date=day(1), time='08:15', city='Toronto', status='confirmed')
+                                      date=day(1), time='08:15', city='Montreal', status='confirmed')
         self.load()
         expect(self.find('#home')).to_contain_text('08:15')
+        expect(self.find('#visit-city')).to_have_text('蒙特利尔')
+        expect(self.find('#detail')).to_contain_text('多伦多')
         body = self.find('#home').inner_text()
         for forbidden in ('启动自动预约', '启动自动改签', '解除'):
             self.assertNotIn(forbidden, body)
@@ -385,9 +512,12 @@ class DesktopTests(unittest.TestCase):
         rows = [dict(day=day(i+1), observed=NOW.replace(hour=11-i).isoformat(),
                      kind=kind, target=True)
                 for i, kind in enumerate(('new', 'reappeared', 'removed'))]
+        rows[0]['city'] = 'Vancouver'
+        rows[1]['city'] = 'Montreal'
         self.observations.update(successful_checks=4, changes=rows, recent=rows)
         self.load()
         expect(self.find('#latest-changes tbody tr')).to_have_count(3)
+        expect(self.find('#latest-changes tbody td:nth-child(2)')).to_have_text(['温哥华', '蒙特利尔', '多伦多'])
         self.click('#rail [data-go=history]')
         expect(self.find('#export')).to_be_visible()
         expect(self.find('#export')).to_have_attribute('href', '/api/observations.csv')
@@ -396,11 +526,39 @@ class DesktopTests(unittest.TestCase):
         expect(self.find('#history h1')).to_have_text('When Did U.S. Visa Interviews Open Up?')
         expect(self.find('#changes')).to_contain_text('09:00')
         expect(self.find('#changes')).to_contain_text('Unavailable')
+        expect(self.find('#changes tbody td:nth-child(2)')).to_have_text(['Vancouver', 'Montreal', 'Toronto'])
         expect(self.find('#weekly button:last-child b')).to_have_text('2')
         self.find('#day-filter').select_option(day(-1))
         expect(self.find('#changes tr')).to_have_count(0)
         self.click('#weekly button:last-child')
         expect(self.find('#changes tbody tr')).to_have_count(3)
+
+    def test_history_rolls_over_at_toronto_midnight_and_clears_on_disconnect(self):
+        self.status = snapshot('unbooked')
+        self.observations.update(successful_checks=1)
+        self.load()
+        expect(self.find('#guest-quit')).to_be_hidden()
+        self.click('#rail [data-go=history]')
+        expect(self.find('#day-filter')).to_have_value(day(0))
+        self.status['today'] = day(1)
+        self.page.clock.fast_forward(2500)
+        expect(self.find('#day-filter')).to_have_value(day(1))
+        expect(self.find('#weekly button:last-child')).to_have_attribute('aria-pressed', 'true')
+        self.find('#day-filter').select_option(day(-1))
+        self.status['today'] = day(2)
+        self.page.clock.fast_forward(2500)
+        expect(self.find('#day-filter option').first).to_have_attribute('value', day(2))
+        expect(self.find('#day-filter')).to_have_value(day(-1))
+        self.click('#rail [data-go=settings]')
+        self.click('#forget')
+        self.click('#confirm')
+        expect(self.find('#welcome')).to_be_visible()
+        expect(self.find('#day-filter option')).to_have_count(0)
+        expect(self.find('#day-filter')).to_have_js_property('onchange', None)
+        self.click('#guest-quit')
+        self.click('#confirm')
+        expect(self.find('#closed')).to_be_visible()
+        self.assertEqual([path for path, _ in self.posts], ['/api/forget', '/api/quit'])
 
     def test_settings_do_not_echo_login_secrets_and_disconnect(self):
         self.status = snapshot('unbooked')

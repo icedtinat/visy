@@ -116,10 +116,12 @@ class DesktopIntegrationTests(unittest.TestCase):
             }
         }""", dict(earliest=self.day(1), latest=self.day(20), through=self.day(35), interval='900'))
 
-    def start_and_pause(self):
+    def start_and_pause(self, locations=None):
         self.page.click('#monitor')
         expect(self.page.locator('#review')).to_be_visible()
         self.assertEqual(len(self.jobs), 1)
+        if locations:
+            expect(self.page.locator('#review')).to_contain_text(locations)
         self.page.click('#confirm')
         expect(self.page.locator('#countdown')).to_be_visible()
         self.assertEqual(len(self.jobs), 2)
@@ -181,3 +183,28 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertNotIn('reschedule', helper.read('config.json'))
         self.assertFalse(self.ctrl.snapshot()['can_reschedule'])
         self.assertEqual(self.posts[2:], ['/api/reschedule', '/api/stop'])
+
+    def change_locations(self, *cities):
+        self.page.click('#cities-trigger')
+        for city in cities:
+            self.page.click(f'#cities-menu [role=option][data-city="{city}"]')
+        self.page.keyboard.press('Escape')
+
+    def test_first_booking_review_and_worker_receive_only_chosen_locations(self):
+        self.connect(False)
+        self.change_locations('Vancouver', 'Toronto', 'Calgary')
+        self.start_and_pause('温哥华、卡尔加里')
+        self.assertEqual(self.jobs[1]['cities'], ['Vancouver', 'Calgary'])
+        self.assertEqual(self.jobs[1]['city'], 'Vancouver')
+        self.assertEqual(helper.read('config.json')['cities'], self.jobs[1]['cities'])
+        self.page.reload()
+        expect(self.page.locator('#cities-trigger')).to_contain_text('温哥华')
+        expect(self.page.locator('#cities-trigger')).to_contain_text('卡尔加里')
+
+    def test_reschedule_review_and_worker_allow_change_of_city(self):
+        self.connect(True)
+        self.change_locations('Ottawa', 'Toronto')
+        self.start_and_pause('渥太华')
+        self.assertEqual(self.jobs[1]['cities'], ['Ottawa'])
+        self.assertEqual(self.jobs[1]['reschedule']['city'], 'Toronto')
+        self.assertFalse(helper.read('config.json')['auto_book'])

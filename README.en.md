@@ -1,64 +1,92 @@
-# Visy · Let Your Mac Watch For U.S. Visa Interviews
+# Visy · U.S. Visa Interview Appointments in Canada
 
 [简体中文](README.md) · English
 
-Visy checks for **U.S. B2 visa interview appointments in Toronto** on your Mac. It can book your first appointment within a date range you choose. If you already have an appointment, you can authorize a separate search for an earlier date. You keep control of your login without giving a booking agent your password.
+Visy checks for **U.S. B2 visa interviews across Canada** on your Mac. It can book your first appointment or look for an earlier date while you keep your current booking. You control your login without sharing your password with a booking agent.
 
-> **Starting auto-booking or authorizing rescheduling allows Visy to submit real appointment requests.** The flows have been tested locally. Compatibility with the live appointment site has yet to be verified with a real account. Check the site's rules before use. An appointment depends on the site releasing a suitable slot.
+> **Connecting only checks your status. Once you start auto-booking or authorize a move, Visy can submit a real request for everyone on your application.** Tests use simulated accounts and local pages. Compatibility with the live appointment site remains unverified. Review its rules before use. Availability depends on the consulate.
 
 ## Install on Your Mac
 
-You need macOS, an unlocked login Keychain and Python 3.13. On GitHub, select the version you want, then choose **Code → Download ZIP**. Extract it to a private folder with cloud syncing turned off.
+**Private test build 0.3.0** requires an Apple silicon Mac running macOS 14 or later. Install Google Chrome in Applications and unlock your login Keychain. The desktop app includes Python and its dependencies, so you can skip Terminal.
 
-Open Terminal, type `cd` followed by a space, drag the extracted project folder into Terminal and press Return. Make sure the folder contains `app.py`, then run these commands.
+This build is for private repository review. Collaborators with access to release drafts can look for the 0.3.0 attachment under **Releases** on GitHub.
 
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-```
+1. Open `Visy-0.3.0-macOS-arm64.dmg` and drag **Visy** into **Applications**.
+2. Eject the disk image. Double-click **Visy** in Applications each time you want to start it.
+3. Visy opens in its own window. When you connect, a separate Chrome window opens the appointment site for verification.
 
-Visy uses Google Chrome when installed in Applications. If you don't have Chrome, run `python -m playwright install chromium` once.
-
-**Launch Visy** from the project folder with the command below. Use the same command each time you reopen Visy.
-
-```sh
-.venv/bin/python app.py --open
-```
-
-Your browser should open the local dashboard. If it doesn't, copy the full `http://127.0.0.1` address from Terminal, including the port number.
+This test build has no Apple Developer ID signature or Apple notarization. If macOS blocks it, keep your security settings in place and wait for a signed build or [run from source](#run-from-source).
 
 ## Get Started in Three Steps
 
 ### 1. Connect Your Account
 
-In Visy, select **Connect Account**, enter the email and password you use on the appointment website, then select **Connect & Check**. After sign-in, Visy finds your application and checks for an existing interview. This step won't book or change an appointment.
+Select **Connect Account**, enter your appointment website email and password, then select **Connect & Check**. Visy finds your application automatically.
 
-- **If the site asks for verification**, complete it in the appointment window Visy opened. You can acknowledge the sign-in statement yourself. If you've read it and authorized automatic acknowledgment, Visy checks the box only when the wording matches.
-- **If you have several applications or Visy can't find yours**, open the one you want in the appointment window. Check everyone listed on the application, then return to Visy and select Continue. Visy will use the same application for future checks.
+- **If the site asks for verification**, follow the prompts in the appointment window. After reading the statement, you may authorize Visy to check it on future sign-ins when the wording matches.
+- **If several applications or none appear**, select **View Appointment Window**, open the application you want, check everyone listed, then return to Visy and select **Continue**. Future checks use this application.
 
-### 2. Choose Your Dates and Check Interval
+### 2. Choose Interview Locations, Dates and a Check Interval
 
-Set the earliest and latest interview dates you can attend. Both dates count. Visy uses Toronto time. The observation end date controls how far ahead Visy looks in the calendar and can match your latest interview date. Choose checks every 5, 15, 30 or 60 minutes. A busy site can delay checks.
+On **Home**, open **Interview Locations**. Choose one or more of Toronto, Vancouver, Ottawa, Montreal, Calgary, Halifax and Quebec City. Keep at least one selected. To book only in Vancouver, select Vancouver first, then deselect Toronto.
 
-| Appointment Status | Next Step |
+- **Flexible about location?** Visy checks your chosen locations in turn and prefers the earliest eligible day. If two locations have the same date, the one you selected first takes priority. Visy selects the earliest available time there and submits at most once per round.
+- **A location is unavailable?** Visy skips locations the site does not offer for your application. If none are selectable, it pauses for review. The official site determines your options.
+- **Rescheduling in another city?** Choose where you can attend the new interview. You can include your current location too. The review shows your original appointment separately from the locations you selected.
+
+Choose the earliest and latest dates you can attend on the local calendar of the interview location. Both dates count. **Check Dates Through** controls how far ahead to look and can match the latest acceptable date. Choose checks every 5, 15, 30 or 60 minutes. A busy site can delay checks.
+
+| Your situation | Next step |
 | --- | --- |
-| No appointment | Select **Start Auto-Booking**. Visy tries the earliest available time on the earliest eligible day it finds. |
-| Already booked | Check your current appointment and select a range ending before that day. Select **Start Auto-Rescheduling**, review the details, then choose **Authorize & Start**. Visy uses the site's rescheduling process without first canceling your appointment. |
-| Unclear | Verify the application group and appointment on the website, then check again in Visy. Visy pauses submissions until it can confirm your status. |
+| No appointment | Select **Start Auto-Booking**, review your account, consulate and dates, then start. Visy tries the earliest time on the earliest eligible day it finds. |
+| Looking for an earlier date | Verify your current appointment and choose a range ending before that day. Select **Start Auto-Rescheduling**, then **Authorize & Start**. Visy uses the site's rescheduling process without first canceling your appointment. |
+| Status unclear | Check the applicants, location and time on the website, then recheck in Visy. Submissions pause while the status is unclear. |
 
 ### 3. Keep Visy Running and Check the Result
 
-Keep your Mac awake and online. Leave Terminal and the appointment window open. If no suitable slots appear, Visy keeps checking. The history shows changes detected between checks, so it can be empty at first.
+Keep your Mac awake and online with Visy and the appointment window open. You can minimize Visy. Several days may pass without a suitable opening. **Date History** shows dates Visy saw open, reopen or close over the last seven days. Select a day to see changes by hour and location. Check timestamps use Toronto time. Interview times are local to the consulate. Each location’s first check sets a baseline, so the history may be empty at first.
 
-- **To pause or quit**, select **Pause Monitoring** first. Closing the dashboard tab may leave monitoring active. After an unexpected interruption, reopening Visy can resume a first-booking search. Rescheduling requires a fresh check and authorization.
-- **After submission**, verify the final result on the appointment website. If the outcome is unclear, keep the local receipt. Clear the duplicate-submission lock only after confirming on the site that the request failed.
+**After submission, confirm the outcome on the website.** If it's unclear, keep the local receipt and select **Verify Again**. Clear the duplicate-submission lock only after confirming on the website that this request failed.
+
+## Pause, Quit and Reopen
+
+- Select **Pause Monitoring** on Home to take a break. When you return, check the status and review your appointment and dates before starting again. Rescheduling needs fresh authorization.
+- To exit, select **Quit App** and then **Stop & Quit**. Before connecting or after disconnecting, the quit button is in the footer. After connecting, you can also quit from **Settings**. During checks or monitoring, closing the desktop window or pressing ⌘Q asks for confirmation. Sleep, shutdown and quitting interrupt checks.
+- After an unexpected interruption, a first-booking search may resume when you reopen Visy. Check Home before starting a task. Never run the desktop and source versions on the same application at the same time.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Appointment window missing | Check that Chrome is in Applications, your login Keychain is unlocked and you're online. Select **View Appointment Window** to look for verification prompts. |
+| Password changed | Stop checks, then use **Settings → Update Account** to enter the new password. |
+| Outdated interface | `127.0.0.1:4173/prototype.html` is an old preview. Open Visy from Applications or use the local address printed by the source version in Terminal. |
 
 ## Where Your Data Goes
 
-- Visy stores your password in macOS Keychain. When signing in or renewing a session, the local browser submits your credentials to the appointment website at `ais.usvisa-info.com`. Visy has no cloud service that receives your account or password.
-- Your email, the application ID Visy finds automatically, preferences, logs, date history and submission receipts live in the project's `.private/` folder. Some files are readable as plain text. Keep this folder out of sync services and shared archives. Avoid sharing a copy of the project folder after use.
-- To switch applications, select **Disconnect Account** in **Settings**, then reconnect. Disconnecting removes the corresponding Keychain password, account settings, activity logs and date history. Visy keeps submission receipts to prevent duplicate requests. If a receipt exists, you must reconnect with the original account and application. Keep any exported CSV files private.
+- **Passwords** use separate macOS Keychain entries for desktop and source builds. Your local browser submits credentials to `ais.usvisa-info.com` to sign in or renew a session. Visy has no cloud service that receives your account or password.
+- **Email, application ID, settings, logs, date history and receipts** live in `~/Library/Application Support/Visy/` for the desktop app. The source version uses the project's `.private/` folder separately. Some files are readable as plain text. Keep these folders, used project directories and exported CSV files private and out of cloud sync.
+- **To switch applications**, stop checks and select **Settings → Disconnect Account** before reconnecting. This removes the corresponding Keychain password, account settings, activity logs and date history. Visy retains receipts to prevent duplicate submissions. If there's a receipt, reconnect the original account and application to verify it.
+
+## Run From Source
+
+Desktop users can skip this section. With access to the [private GitHub review branch](https://github.com/icedtinat/visy/tree/codex/visy-personal-review), select **Code → Download ZIP** to get the source. Extract it into a private folder with cloud sync turned off.
+
+Install Python 3.13. Open Terminal, type `cd` followed by a space, drag the folder containing `app.py` into Terminal and press Return. Run these two commands once.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+The source version prefers Chrome. If you don't have Chrome, run `.venv/bin/python -m playwright install chromium` once. Launch Visy from the project folder each time with this command.
+
+```sh
+.venv/bin/python app.py --open
+```
+
+Keep Terminal and the appointment window open. If the dashboard doesn't open, copy the full local address from Terminal, including the port number. Closing the dashboard tab may leave monitoring active. Use **Quit App** to stop it.
 
 ## License
 

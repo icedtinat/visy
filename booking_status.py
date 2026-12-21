@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import re
 from urllib.parse import urlsplit
+from core import canonical_city
 
 
 @dataclass(frozen=True)
@@ -18,11 +19,15 @@ SCHEDULE = re.compile(r'^/en-ca/niv/schedule/([0-9]+)(?:/|$)')
 MONTH = r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
 DATE = re.compile(rf'\b(?:\d{{4}}-\d\d-\d\d|\d{{1,2}} {MONTH},? \d{{4}}|{MONTH} \d{{1,2}},? \d{{4}})\b', re.I)
 TIME = re.compile(r'\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\.?)?(?!\w)', re.I)
-CITY = re.compile(r'\b(?:Toronto|Vancouver|Ottawa|Montreal|Montréal|Calgary|Halifax|Quebec City|Québec City)\b', re.I)
+CITY = re.compile(r'\b(?:Toronto|Vancouver|Ottawa|Montreal|Montréal|Calgary|Halifax|Qu[eé]bec(?: City)?)\b', re.I)
 NO_VISIT = re.compile(r'\b(?:no (?:consular )?appointments? (?:is |are |has been )?(?:yet )?scheduled|appointments? (?:is |are )?not (?:yet )?scheduled)\b', re.I)
 EXISTING = re.compile(r'\b(?:(?:reschedule|cancel) (?:your |this )?appointments?|current appointment|existing appointment|appointment confirmation|appointment (?:is |has been )?scheduled|successfully scheduled)\b', re.I)
 INTERVIEW = re.compile(r'\bconsular (?:section )?(?:interview|appointment)\b', re.I)
 VISIT_DETAILS = re.compile(r'\b(?:current appointment|existing appointment|appointment confirmation|appointment (?:is |has been )?scheduled|successfully (?:re)?scheduled)\b', re.I)
+# Delivery and biometrics locations can be different from the consular interview.
+OTHER_DETAILS = re.compile(
+    r'\b(?:passport (?:pick[ -]?up|delivery|collection|return)|pick[ -]?up|'
+    r'document (?:delivery|collection)|courier|biometrics?|ASC appointment|VAC appointment)\b', re.I)
 UNCLEAR = re.compile(r'\b(?:appointment (?:cancelled|canceled)|verification required|access denied|verify you are human)\b', re.I)
 
 
@@ -32,6 +37,14 @@ def _parse(value, formats):
             return datetime.strptime(value, fmt)
         except ValueError:
             continue
+
+
+def location(text):
+    """Resolve one city, allowing the province in a Montréal, Québec address."""
+    text = ' '.join(text.split())
+    text = re.sub(r'\b(Montr[eé]al)\s*,\s*Qu[eé]bec\b(?! City\b)', r'\1', text, flags=re.I)
+    cities = {canonical_city(city) for city in CITY.findall(text)}
+    return cities.pop() if len(cities) == 1 else None
 
 
 def classify(text, initial_action=False):
@@ -46,6 +59,7 @@ def classify(text, initial_action=False):
     # shown after a control may be choices, not the visit that was booked.
     evidence = marker or VISIT_DETAILS.search(other)
     block = other[evidence.start():evidence.end()+180] if evidence else ''
+    block = OTHER_DETAILS.split(block, maxsplit=1)[0]
     dates = DATE.findall(block)
     positive = EXISTING.search(other) or (evidence and (dates or TIME.search(block)))
     if not positive:
@@ -61,12 +75,11 @@ def classify(text, initial_action=False):
     if not day:
         return UNKNOWN
     times = TIME.findall(block)
-    cities = {city.title() for city in CITY.findall(block)}
     at = None
     if len(times) == 1:
         at = _parse(times[0].replace('.', '').replace(' ', ''), ('%I:%M%p','%H:%M'))
     return Booking('booked', day.date().isoformat(), at.strftime('%H:%M') if at else None,
-                   cities.pop() if len(cities) == 1 else None)
+                   location(block))
 
 
 def on_calendar(page, schedule_id):
@@ -113,7 +126,7 @@ VISIBLE_TEXT = """body => {
     const texts = [], walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     for (let node; (node = walker.nextNode()); ) {
         const parent = node.parentElement;
-        if (!node.data.trim() || parent.closest('select, script, style, #ui-datepicker-div')) continue;
+        if (!node.data.trim() || parent.closest('select, script, style, #ui-datepicker-div, #appointments_consulate_address')) continue;
         if (parent.getClientRects().length && getComputedStyle(parent).visibility === 'visible')
             texts.push(node.data);
     }

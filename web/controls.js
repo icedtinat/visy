@@ -7,6 +7,17 @@
   let active = null;
   let serial = 0;
 
+  // Keep the user's selection order. Native selectedOptions always uses DOM order.
+  const cities = document.getElementById('cities');
+  const locations = new Map(Array.from(cities.options, option => [option.value, option]));
+  let chosen = Array.from(cities.selectedOptions, option => option.value);
+  window.visyCityLabel = city => locations.get(city)?.text || city || '';
+  window.getVisyCities = () => chosen.slice();
+  window.setVisyCities = next => {
+    chosen = [...new Set(next)].filter(city => locations.has(city));
+    for (const [city, option] of locations) option.selected = chosen.includes(city);
+  };
+
   function close(restoreFocus = false) {
     if (!active) return;
     const { menu, trigger } = active;
@@ -62,6 +73,7 @@
     const trigger = button();
     const menu = document.createElement('div');
     const calendar = input.type === 'date';
+    const multi = input.multiple;
     const value = span('', '');
     const arrow = span('chev', '');
     const label = input.labels?.[0];
@@ -71,10 +83,15 @@
     trigger.className = 'picker-trigger';
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-haspopup', calendar ? 'dialog' : 'listbox');
-    menu.id = 'picker-' + (++serial);
+    menu.id = multi ? 'cities-menu' : 'picker-' + (++serial);
+    if (multi) {
+      trigger.id = 'cities-trigger';
+      menu.setAttribute('aria-multiselectable', 'true');
+      menu.setAttribute('aria-describedby', 'cities-help');
+    }
     value.id = menu.id + '-value';
     trigger.setAttribute('aria-controls', menu.id);
-    trigger.setAttribute('aria-describedby', value.id);
+    trigger.setAttribute('aria-describedby', multi ? value.id + ' cities-help' : value.id);
     menu.className = calendar ? 'picker-menu calendar' : 'picker-menu';
     menu.setAttribute('role', calendar ? 'dialog' : 'listbox');
     menu.hidden = true;
@@ -94,7 +111,7 @@
       trigger.setAttribute('aria-invalid', 'true');
       if (!input.form || input === input.form.querySelector(':invalid')) trigger.focus();
     });
-    input.addEventListener('change', sync);
+    input.addEventListener('change', () => sync(multi));
 
     function select(next) {
       close(true);
@@ -103,6 +120,27 @@
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       window.syncVisyControls();
+    }
+
+    function updateCities(focused) {
+      const focusCity = focused?.dataset.city || chosen[0];
+      for (const item of menu.children) {
+        const checked = chosen.includes(item.dataset.city);
+        item.setAttribute('aria-selected', String(checked));
+        item.setAttribute('aria-disabled', String(checked && chosen.length === 1));
+        item.querySelector('.tick').textContent = checked ? '✓' : '';
+        item.tabIndex = item.dataset.city === focusCity ? 0 : -1;
+      }
+    }
+
+    function toggleCity(item) {
+      if (item.getAttribute('aria-disabled') === 'true') return;
+      const city = item.dataset.city;
+      window.setVisyCities(chosen.includes(city) ? chosen.filter(c => c !== city) : [...chosen, city]);
+      updateCities(item);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      placeMenu();
     }
 
     function options() {
@@ -117,9 +155,11 @@
         item.append(span('', option.text), tick);
         item.disabled = option.disabled;
         item.tabIndex = option.selected ? 0 : -1;
-        item.onclick = () => select(option.value);
+        if (multi) item.dataset.city = option.value;
+        item.onclick = () => multi ? toggleCity(item) : select(option.value);
         menu.append(item);
       }
+      if (multi) updateCities();
     }
 
     function drawMonth(month) {
@@ -180,7 +220,7 @@
       if (current) current.tabIndex = 0;
       const hint = document.createElement('div');
       hint.className = 'picker-help';
-      hint.textContent = text('按多伦多当地日期计算，包含当天', 'Dates include this day in Toronto time');
+      hint.textContent = text('按领馆当地日期，包含当天', 'Dates are inclusive, in local consulate time');
       menu.replaceChildren(header, grid, hint);
       window.paintVisyIcons(menu);
     }
@@ -202,7 +242,7 @@
       menu.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
       placeMenu();
-      const target = focusedDate() || menu.querySelector('[aria-selected=true]:enabled,button:enabled[aria-pressed=true]') ||
+      const target = focusedDate() || menu.querySelector('.picker-option[tabindex="0"]:enabled') ||
         menu.querySelector('button:enabled');
       target?.focus({ preventScroll: true });
       if (target && menu.scrollHeight > menu.clientHeight) menu.scrollTop = target.offsetTop - menu.clientHeight / 2;
@@ -220,7 +260,8 @@
         ArrowDown: calendar ? 7 : 1, ArrowUp: calendar ? -7 : -1,
         ArrowLeft: -1, ArrowRight: 1
       }[event.key];
-      if (!delta || (!calendar && Math.abs(delta) !== 1)) return;
+      const edge = multi && ['Home', 'End'].includes(event.key);
+      if (!delta && !edge) return;
       event.preventDefault();
       if (menu.hidden) return open();
       if (calendar && event.target.closest('.calendar-header')) {
@@ -228,19 +269,19 @@
         return;
       }
       const items = [...menu.querySelectorAll(calendar ? '.calendar-grid button:enabled' : '.picker-option:enabled')];
-      const next = items.indexOf(document.activeElement) + delta;
+      const next = edge ? (event.key === 'Home' ? 0 : items.length - 1) : items.indexOf(document.activeElement) + delta;
       if (calendar && (next < 0 || next >= items.length)) return;
       const item = items[(next + items.length) % items.length];
       for (const day of items) day.tabIndex = day === item ? 0 : -1;
       item?.focus();
     });
 
-    function sync() {
+    function sync(keepOpen = false) {
       const disabled = input.matches(':disabled') || input.readOnly;
       const name = label?.textContent.trim() || input.getAttribute('aria-label') || input.id;
-      const state = JSON.stringify([input.value, input.min, input.max, disabled,
+      const state = JSON.stringify([multi ? chosen : input.value, input.min, input.max, disabled,
         input.getAttribute('aria-invalid'), name, english(), calendar ? null : input.textContent]);
-      if (active?.wrap === wrap && (lastState !== state || !trigger.getClientRects().length)) close();
+      if (active?.wrap === wrap && ((lastState !== state && !keepOpen) || !trigger.getClientRects().length)) close();
       if (lastState === state) return;
       lastState = state;
       trigger.disabled = disabled;
@@ -261,6 +302,10 @@
         } else {
           value.append(text('选择日期', 'Select Date'));
         }
+      } else if (multi) {
+        value.className = 'city-chips';
+        value.replaceChildren(...chosen.map(city => span('city-chip', window.visyCityLabel(city))));
+        if (!chosen.length) value.textContent = text('选择领馆', 'Choose Locations');
       } else {
         value.textContent = input.selectedOptions[0]?.text || text('请选择', 'Select');
       }
@@ -271,7 +316,7 @@
 
   // Polling can update the surrounding dashboard without resetting a month being browsed.
   window.syncVisyControls = () => {
-    document.querySelectorAll('input[type=date],select#interval').forEach(input => {
+    document.querySelectorAll('input[type=date],select#interval,select#cities').forEach(input => {
       if (!buttons.has(input)) buttons.set(input, create(input));
       buttons.get(input)();
     });

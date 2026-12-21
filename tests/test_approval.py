@@ -37,6 +37,31 @@ class ApprovalTests(unittest.TestCase):
         return dict(approved=True,approval_id=snapshot['approval_id'],original=self.visit.copy(),
                     earliest_date=self.day(2),latest_date=self.day(17),interval_seconds=900)
 
+    def test_cross_city_approval_keeps_original_separate_from_destinations(self):
+        self.visit['city']='Ottawa'
+        approval=self.offer()
+        for invalid in (None, [], ['Unknown'], ['Toronto','Toronto'], 'Vancouver'):
+            with self.subTest(cities=invalid), self.assertRaises(ValueError):
+                self.ctrl.approve_reschedule(dict(approval,cities=invalid))
+        self.assertIsNone(self.ctrl.pending_move)
+        cities=['Vancouver','Ottawa']
+        self.ctrl.approve_reschedule(dict(approval,cities=cities))
+        cities.clear()
+        live=self.ctrl._begin_reschedule()
+        self.assertEqual(live['reschedule'],self.visit)
+        self.assertEqual(live['cities'],['Vancouver','Ottawa'])
+        self.assertEqual(live['city'],'Vancouver')
+        self.assertNotIn('reschedule',helper.read('config.json'))
+        with self.assertRaises(ValueError):
+            self.ctrl.approve_reschedule(approval)
+
+    def test_legacy_approval_only_allows_original_city(self):
+        self.visit['city']='Halifax'
+        self.ctrl.approve_reschedule(self.offer())
+        live=self.ctrl._begin_reschedule()
+        self.assertEqual(live['cities'],['Halifax'])
+        self.assertEqual(live['city'],'Halifax')
+
     def test_no_approval_from_first_booking_or_session_restart(self):
         data=self.offer()
         self.assertTrue(self.ctrl.snapshot()['can_reschedule'])
@@ -66,7 +91,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertFalse(self.ctrl.stop_event.is_set())
 
     def test_missing_foreign_or_unconfirmed_original_has_no_approval(self):
-        for visit,allowed in ((dict(self.visit,city='Ottawa'),True),
+        for visit,allowed in ((dict(self.visit,city='Unknown'),True),
                               (dict(self.visit,time=None),True),
                               (dict(self.visit,date=self.day(0)),True),
                               (self.visit,False)):
@@ -126,6 +151,62 @@ class ApprovalTests(unittest.TestCase):
             self.ctrl._run(self.config)
         self.assertEqual(helper.read('submission.json'),pending)
         self.assertEqual(helper.read('reschedule_original.json'),original)
+
+    def interrupted_move(self):
+        original=dict(self.visit,status='confirmed')
+        helper.save('submission.json',original)
+        self.ctrl.approve_reschedule(self.offer())
+        self.ctrl._begin_reschedule()
+        self.assertIsNone(helper.read('submission.json'))
+        self.assertEqual(helper.read('reschedule_original.json'),original)
+        return original
+
+    def test_abrupt_restart_restores_original_but_not_approval(self):
+        original=self.interrupted_move()
+        restarted=app.Controller()
+        with patch.object(restarted,'start') as start:
+            restarted.restore()
+            start.assert_not_called()
+        self.assertEqual(helper.read('submission.json'),original)
+        self.assertIsNone(helper.read('reschedule_owner.json'))
+        self.assertIsNone(helper.read('reschedule_original.json'))
+        state=restarted.snapshot()
+        self.assertEqual(state['receipt'],original)
+        self.assertEqual(state['state'],'paused')
+        self.assertFalse(state.get('approval_id') or state.get('can_reschedule') or state['running'])
+        with patch('helper.keychain'):
+            restarted.forget()
+        self.assertIsNone(restarted.snapshot()['receipt'])
+        self.assertEqual(helper.read('receipt_owner.json'),app.receipt_owner(self.config))
+
+    def test_restart_never_attaches_archive_to_a_different_application(self):
+        original=self.interrupted_move()
+        saved=helper.read('config.json')
+        for change in ({'schedule_id':'000321'}, {'email':'other@example.invalid'}, {'schedule_id':''}):
+            helper.save('config.json',dict(saved,**change))
+            restarted=app.Controller()
+            restarted.restore()
+            self.assertIsNone(restarted.snapshot()['receipt'])
+            self.assertIsNone(helper.read('submission.json'))
+            self.assertEqual(helper.read('reschedule_original.json'),original)
+
+    def test_unresolved_new_receipt_wins_until_user_confirms_failure(self):
+        original=self.interrupted_move()
+        pending=dict(self.visit,date=self.day(8),status='submitting',
+                     original=self.visit,operation='reschedule')
+        helper.save('submission.json',pending)
+        restarted=app.Controller()
+        restarted.restore()
+        self.assertEqual(restarted.snapshot()['receipt'],pending)
+        self.assertEqual(restarted.snapshot()['state'],'uncertain')
+        with self.assertRaises(ValueError):
+            restarted.clear_rejected({})
+        self.assertEqual(helper.read('submission.json'),pending)
+        restarted.clear_rejected({'confirmed_not_booked':True})
+        self.assertEqual(restarted.snapshot()['receipt'],original)
+        self.assertEqual(helper.read('submission.json'),original)
+        self.assertEqual(helper.read('last_submission.json'),pending)
+        self.assertIsNone(helper.read('reschedule_owner.json'))
 
     def test_stop_withdraws_pending_approval(self):
         data=self.offer()

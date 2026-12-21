@@ -32,6 +32,28 @@ class ConnectionTests(unittest.TestCase):
                             password='SYNTHETIC-ONLY', detect_only=True, auto_book=False)
         self.today = datetime.now(TZ).date()
 
+    def test_destinations_scoped_to_application_and_not_to_password(self):
+        self.ctrl.configure(dict(self.account, cities=['Calgary', 'Quebec City']))
+        self.ctrl.configure(self.account)
+        self.assertEqual(self.ctrl.snapshot()['config']['cities'], ['Calgary', 'Quebec City'])
+        self.assertEqual(helper.read('config.json')['city'], 'Calgary')
+        self.ctrl.configure(dict(self.account, schedule_id='000124'))
+        self.assertIsNone(self.ctrl.snapshot()['config']['cities'])
+        self.ctrl.configure(dict(self.account, city='Vancouver'))
+        self.assertEqual(self.ctrl.snapshot()['config']['cities'], ['Vancouver'])
+
+    def test_invalid_location_does_not_change_settings_or_credentials(self):
+        self.ctrl.configure(dict(self.account, cities=['Montreal']))
+        old = helper.read('config.json')
+        self.keys.reset_mock()
+        for change in (dict(cities=[]), dict(cities=None), dict(cities='Vancouver'),
+                       dict(cities=['Toronto', 'Toronto']), dict(cities=['Ottawa', []]),
+                       dict(cities=['Toronto', 'Unknown']), dict(cities=['Vancouver'], city='Toronto')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.ctrl.configure(dict(self.account, **change))
+        self.assertEqual(old, helper.read('config.json'))
+        self.keys.set_password.assert_not_called()
+
     def connect(self, visit):
         self.ctrl.configure(self.account)
         config = helper.read('config.json')
@@ -275,7 +297,7 @@ class ConnectionTests(unittest.TestCase):
         changes = store.summary(config, now)['changes']
         self.assertEqual([r['kind'] for r in changes], ['new', 'reappeared', 'removed'])
         self.assertEqual(changes[0]['observed'], now.isoformat())
-        self.assertEqual(set(changes[0]), {'day', 'observed', 'kind', 'target'})
+        self.assertEqual(set(changes[0]), {'day', 'observed', 'kind', 'target', 'city'})
         self.assertFalse(store.summary(dict(config, schedule_id='000456'), now)['changes'])
 
     def test_shutdown_joins_worker_and_prevents_restart(self):
