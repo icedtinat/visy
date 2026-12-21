@@ -18,8 +18,16 @@ __pycache__/
 output/
 *.app/
 *.plist
-# Local design review state
-.design-flow/**/approval.json
-.design-flow/**/comments.json
-.design-flow/**/layout.json
-.design-flow/**/.last-valid.yaml
+# Internal design workspace and working notes
+.design-flow/
+docs/context-local-visa.md
+docs/copy-visy.md
+docs/decisions.md
+docs/open-source-release-plan.md
+# Local exports and account state
+*.csv
+*.zip
+*.har
+*.trace
+storage-state*.json
+auth.json

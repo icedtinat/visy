@@ -1,7 +1,7 @@
 # Visy development
 
-Read README.md and docs/HANDOFF.md first. The modern UI is an isolated, fictional-data preview in .design-flow/local-visa/prototype.html. The Python service still serves the legacy web/ UI. Do not claim they are integrated.
+Read README.md and docs/HANDOFF.md first. The local Python service in app.py serves the bilingual interface from web/. Test both booking paths using isolated fixtures.
 
-Never commit .private, credentials, sessions, databases, personal application IDs or local absolute paths. Do not start real monitoring or change appointments to test UI. Preserve existing applicant groups and confirmed appointments. Use local fixtures for development.
+Never commit .private, credentials, sessions, databases, personal application IDs or local absolute paths. Do not start real monitoring or change appointments to test the app. Preserve existing applicant groups and confirmed appointments.
 
-Keep Chinese and English complete, support light/dark and reduced motion, and retain third-party license notices. Do not edit design-flow approval/comments/layout metadata to simulate user approval.
+Keep Chinese and English complete. Support light and dark appearance and reduced motion. Retain the personal-use license and third-party notices.

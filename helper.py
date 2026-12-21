@@ -2,7 +2,7 @@
 """Local-only AIS helper. Passwords stay in macOS Keychain, sessions in memory."""
 import argparse
 import fcntl
-import getpass
+import booking_status
 import json
 import os
 import re
@@ -52,7 +52,7 @@ def notify(message):
     # Pass notification text as an argument, never interpolate executable AppleScript.
     import subprocess
     subprocess.run(['/usr/bin/osascript', '-e',
-        'on run argv\ndisplay notification (item 1 of argv) with title "早一点 · 多伦多美签助手" sound name "Glass"\nend run',message],
+        'on run argv\ndisplay notification (item 1 of argv) with title "Visy · 多伦多美签助手" sound name "Glass"\nend run',message],
         capture_output=True, timeout=10, check=False)
 
 def keychain():
@@ -62,26 +62,12 @@ def keychain():
     return Keyring()
 
 def setup():
-    if not sys.stdin.isatty():
-        raise Pause('请在自己的终端运行配置；密码不接受管道或命令行参数。')
-    c = read('config.json', json.loads((ROOT / 'config.example.json').read_text()))
-    c['email'] = input('美签登录邮箱：').strip()
-    if not c['email'] or '@' not in c['email']:
-        raise Pause('邮箱格式不正确。')
-    print('目标：Toronto / B2，2026-12-11 至 2027-01-31，找到后直接预约。')
-    print('请确认 DS-160 地点为 Toronto；此工具不会更改申请信息。')
-    if input('上述信息正确，请输入 YES：').strip() != 'YES':
-        raise Pause('配置未保存。')
-    password = getpass.getpass('密码（输入时不显示，只保存到 macOS 钥匙串）：')
-    if not password:
-        raise Pause('密码不能为空。')
-    keychain().set_password(SERVICE, c['email'], password)
-    del password
-    save('config.json', validate(c))
-    print('已保存。双击「启动监控.command」开始；首次登录如需确认条款，请在浏览器操作。')
+    # Use the same validation, Keychain and account/receipt checks as the desktop UI.
+    os.execv(sys.executable, [sys.executable, str(ROOT / 'app.py'), '--open'])
 
 def trusted(page):
-    if urlparse(page.url).scheme != 'https' or urlparse(page.url).hostname != 'ais.usvisa-info.com':
+    address=urlparse(page.url)
+    if address.scheme != 'https' or address.netloc != 'ais.usvisa-info.com':
         raise Pause('页面离开官方预约域名，已停止。')
 
 def check_blockers(page):
@@ -131,11 +117,13 @@ def available_dates(page):
             raise Pause('日历结构变化，请检查浏览器。') from None
     return result
 
-def inspect_calendar(page, c, observer=None, address_timeout=20000):
+def inspect_calendar(page, c, observer=None, address_timeout=20000, *, read_only=False):
     facility = page.locator('#appointments_consulate_appointment_facility_id')
     facility.wait_for(state='visible')
     current = facility.locator('option:checked').inner_text().strip()
     if current != 'Toronto':
+        if read_only or 'reschedule' in c:
+            raise Pause('当前领馆与已有预约不一致，已停止查询。')
         # Wait for the visible address to update; a changed select alone is not evidence.
         facility.select_option(label='Toronto')
     try:
@@ -161,7 +149,8 @@ def inspect_calendar(page, c, observer=None, address_timeout=20000):
         event('calendar_checked', dates=[d.isoformat() for d in sorted(dates)])
         if candidates:
             target = candidates[0]
-            dates[target].click()
+            if not read_only:
+                dates[target].click()
             return target
         years = page.locator('#ui-datepicker-div .ui-datepicker-year').all_text_contents()
         months = page.locator('#ui-datepicker-div .ui-datepicker-month').all_text_contents()
@@ -180,6 +169,20 @@ def inspect_calendar(page, c, observer=None, address_timeout=20000):
             return None
         nxt.click()
     raise Pause('日历月份与目标范围不一致，请人工检查。')
+
+def require_first_booking(page, c):
+    if 'reschedule' in c or c.get('detect_only'):
+        raise Pause('此任务没有首次预约授权。请在 Visy 中核对预约状态。')
+    group = c['schedule_id']
+    if not booking_status.on_calendar(page, group):
+        raise Pause('当前页面与申请组不匹配。请先核实预约状态。')
+    state = booking_status.detect(page, group).state
+    if state == 'booked':
+        raise Pause('此申请组已有预约，已停止首次预约。不会改动原预约。')
+    primary = page.get_by_role('button', name='Schedule Appointment', exact=True)
+    if state != 'unbooked' or primary.count() != 1 or not primary.is_visible():
+        raise Pause('无法确认此申请组是否可以首次预约。自动预约已暂停，请核对官网。')
+
 
 def submit(page, c, target, dry_run):
     time_field = page.locator('#appointments_consulate_appointment_time')
@@ -204,6 +207,7 @@ def submit(page, c, target, dry_run):
     button = page.get_by_role('button', name='Schedule Appointment', exact=True)
     if not button.is_enabled():
         raise Pause('提交按钮不可用，请查看页面是否缺少资料。')
+    require_first_booking(page, c)
     # Durable write BEFORE click: no automatic retry after an ambiguous submission.
     save('submission.json', {'status':'submitted_unverified', 'date':target.isoformat(),
                             'time':options[0]['text'], 'city':'Toronto', 'at':datetime.now(TZ).isoformat()})
@@ -216,7 +220,9 @@ def run(dry_run=False):
     from playwright.sync_api import sync_playwright
     c = read('config.json')
     if not c:
-        raise Pause('尚未配置，请先双击「配置账户.command」。')
+        raise Pause('请先运行 python app.py --open 连接账号。')
+    if c.get('detect_only') or 'reschedule' in c:
+        raise Pause('请在 Visy 里核对账号并选择可接受的日期。')
     validate(c)
     if read('submission.json'):
         raise Pause('存在预约提交记录。请先在官网确认结果，再运行 resolve；不会重复提交。')
@@ -252,6 +258,7 @@ def run(dry_run=False):
                     if '/appointment' not in urlparse(page.url).path:
                         raise Pause('未进入预约日历，请在浏览器打开 Schedule Appointments。')
                     check_blockers(page)
+                    require_first_booking(page, c)
                     target = inspect_calendar(page, c)
                     if rate['limited']:
                         raise Backoff('网站限流。')
@@ -303,6 +310,8 @@ def resolve():
     if not state:
         print('没有待核实提交。')
         return
+    if state.get('status')=='confirmed' or not read('config.json'):
+        raise Pause('请在 Visy 中登录原账号核对已有预约。')
     print('请先登录官网确认是否已有预约。已有预约请保留此记录，不要重新启动。')
     if input('只有确认未预约成功时，输入 NOT BOOKED 清除提交阻止记录：') == 'NOT BOOKED':
         save('last_submission.json', state)

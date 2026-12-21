@@ -10,7 +10,8 @@ from core import TZ, delay, eligible, validate, window_active, next_aligned_chec
 
 CONFIG = json.loads((helper.ROOT / 'config.example.json').read_text())
 # Stable legacy fixture; independent of the user's current defaults.
-CONFIG.update(latest_date='2027-01-31',priority_windows=[dict(weekdays=[3],start='00:00',end='00:00',interval_seconds=900)])
+CONFIG.update(schedule_id='000123',earliest_date='2026-12-11',latest_date='2027-01-31',
+              observation_latest_date='2027-12-31',interval_seconds=1800,priority_windows=[dict(weekdays=[3],start='00:00',end='00:00',interval_seconds=900)])
 
 class Rules(unittest.TestCase):
     def test_clock_aligned_schedule(self):
@@ -92,7 +93,7 @@ class BrowserTests(unittest.TestCase):
         # All network is mocked. These tests never contact AIS.
         self.ctx.route('**/*',lambda route:route.fulfill(status=200,content_type='text/html',body=HTML))
         self.page = self.ctx.new_page()
-        self.page.goto('https://ais.usvisa-info.com/fixture')
+        self.page.goto(helper.ORIGIN+'/en-ca/niv/schedule/'+CONFIG['schedule_id']+'/appointment')
         self.c = copy.deepcopy(CONFIG)
 
     def tearDown(self):
@@ -147,7 +148,7 @@ class BrowserTests(unittest.TestCase):
 
     def test_submit_records_before_click(self):
         self.page.locator('td a').first.click()
-        helper.submit(self.page,self.c,date(2027,1,12),False)
+        helper.submit(self.page,dict(self.c,auto_book=True),date(2027,1,12),False)
         self.assertEqual(helper.read('submission.json')['status'],'submitted_unverified')
         self.assertEqual(self.page.locator('body').get_attribute('data-submitted'),'yes')
 

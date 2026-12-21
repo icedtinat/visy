@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Loopback-only desktop companion. No credentials in URLs, logs or browser storage."""
 import argparse
+import errno
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -9,33 +11,63 @@ import subprocess
 import threading
 import time
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import urlopen
 import helper
 from core import TZ, validate
-from engine import Worker, Stopped, ACK_TEXT
+from engine import Worker, Stopped, normalize_time
 from observations import Observations
 
 PORT=28471
 ROOT=Path(__file__).resolve().parent
+DATE_FIELDS=('earliest_date','latest_date','observation_latest_date')
+
+def receipt_owner(config):
+    # A disconnected account retains its duplicate-submission lock but no login fields.
+    identity=[config['email'].casefold(),str(config['schedule_id'])]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+def validate_config(c):
+    if c.get('detect_only') is True and c['auto_book'] is False and not any(c.get(k) for k in DATE_FIELDS):
+        # Only validate non-date fields for read-only login. No default dates are saved.
+        c=dict(c,**dict.fromkeys(DATE_FIELDS,datetime.now(TZ).date().isoformat()))
+    if not all(isinstance(c.get(k),str) and c[k] for k in DATE_FIELDS):
+        raise ValueError('请选择最早和最晚可接受的面签日期，以及观测截止日期。')
+    validate(c)
+
 
 class Controller:
     def __init__(self):
         self.lock=threading.RLock()
         self.stop_event=threading.Event(); self.resume_event=threading.Event(); self.focus_event=threading.Event()
+        self.run_config=None
+        self.pending_move=None
+        self.archived_receipt=False
         self.thread=None; self.caffeine=None
         self.enabled=False
+        self.closing=False
+        self.origin=f'http://127.0.0.1:{PORT}'
         self.last_pulse=time.time()
         self.alert_times={}
-        self.info={'state':'idle','message':'连接账户后即可开始监控。','next_check':None,'last_check':None,'receipt':helper.read('submission.json'),'logs':[]}
+        self.reset_status()
+
+    def reset_status(self):
+        self.account_id=secrets.token_urlsafe(24)
+        self.alert_times.clear()
+        receipt=helper.read('submission.json') if helper.read('config.json') else None
+        self.info={'state':'idle','message':'连接账户后即可开始监控。','next_check':None,'last_check':None,'receipt':receipt,'logs':[]}
         if self.info['receipt']:
             self.info.update(state='success' if self.info['receipt'].get('status')=='confirmed' else 'uncertain',message='发现已保存的预约记录。启动后仅核实结果，不会重复提交。')
 
     def update(self,**kw):
         with self.lock:
+            if kw.get('state')=='existing':
+                self._offer_reschedule(kw)
+            elif 'state' in kw:
+                kw.update(approval_id=None,can_reschedule=False)
             self.info.update(kw)
             self.last_pulse=time.time()
             self.persist()
@@ -63,7 +95,7 @@ class Controller:
                 active=self.active(); state=self.info['state']
                 stale=time.time()-self.last_pulse>120
             if self.enabled and active and stale:
-                self.alert('stalled','监控已超过两分钟没有响应，请查看早一点。为避免重复提交，未启动第二个任务。')
+                self.alert('stalled','监控已超过两分钟没有响应，请查看 Visy。为避免重复提交，未启动第二个任务。')
             elif self.enabled and state in ('attention','uncertain'):
                 self.alert('attention',self.info['message'])
 
@@ -78,40 +110,132 @@ class Controller:
     def snapshot(self):
         with self.lock:
             c=helper.read('config.json',{})
-            return {**self.info,'logs':list(self.info['logs']),'running':self.active(),
-                    'configured':bool(c),'config':{k:c.get(k) for k in ('email','earliest_date','latest_date','interval_seconds','auto_login_ack')},
-                    'origin':'http://127.0.0.1:'+str(PORT)}
+            config={k:c.get(k) for k in ('email',*DATE_FIELDS,'interval_seconds','auto_login_ack','auto_book','detect_only')}
+            receipt=self.info.get('receipt')
+            if receipt:
+                fields=('status','city','date','time','operation','at','confirmed_at')
+                public={k:receipt[k] for k in fields if k in receipt}
+                if 'original' in receipt:
+                    public['original']={k:receipt['original'].get(k) for k in ('city','date','time')}
+                receipt=public
+            return {**self.info,'receipt':receipt,'logs':list(self.info['logs']),'running':self.active(),
+                    'today':datetime.now(TZ).date().isoformat(),
+                    'configured':bool(c),'config':config,'origin':self.origin,'account_id':self.account_id}
+
+    def forget(self):
+        with self.lock:
+            if self.active(): raise ValueError('请先停止监控。')
+            c=helper.read('config.json')
+            if c:
+                if helper.read('submission.json'):
+                    helper.save('receipt_owner.json',receipt_owner(c))
+                try:
+                    keys=helper.keychain()
+                    if keys.get_password(helper.SERVICE,c['email']) is not None:
+                        keys.delete_password(helper.SERVICE,c['email'])
+                except Exception:
+                    raise RuntimeError('无法访问本机钥匙串。') from None
+            self.enabled=False
+            self.stop_event.set()
+            self.pending_move=self.run_config=None
+            for name in ('resume.json','config.json','activity.jsonl','events.jsonl','runtime.json',
+                         'observations.sqlite3','observations.sqlite3-journal','observations.sqlite3-wal',
+                         'observations.sqlite3-shm','config.json.tmp','runtime.json.tmp'):
+                (helper.PRIVATE/name).unlink(missing_ok=True)
+            self.reset_status()
+            self.persist()
+
+    def check_account(self,data):
+        if data and 'account_id' in data and data['account_id']!=self.account_id:
+            raise ValueError('账号或预约设置已变更，请刷新后重新核对。')
 
     def configure(self,data):
         with self.lock:
+            self.check_account(data)
+            if self.closing: raise ValueError('正在退出 Visy。')
             if self.active(): raise ValueError('请先暂停监控，再修改账户或日期。')
             email=str(data.get('email','')).strip()
             if len(email)>254 or not email or '@' not in email: raise ValueError('请填写有效的美签登录邮箱。')
             old=helper.read('config.json',{})
+            same_account=old.get('email')==email
+            schedule_id=str(data.get('schedule_id','')).strip()
+            if not schedule_id and same_account:
+                schedule_id=str(old.get('schedule_id','')).strip()
+            if not schedule_id.isascii() or not schedule_id.isdigit():
+                raise ValueError('请填写预约官网上的申请组编号，仅输入数字。')
+            same_group=same_account and schedule_id==str(old.get('schedule_id'))
+            if helper.read('submission.json') and not same_group and (old or
+                    receipt_owner(dict(email=email,schedule_id=schedule_id))!=helper.read('receipt_owner.json')):
+                raise ValueError('已有预约记录，请先使用原账号和申请组核实。')
             c=json.loads((ROOT/'config.example.json').read_text())
-            c.update(email=email,earliest_date=data.get('earliest_date',c['earliest_date']),
-                     latest_date=data.get('latest_date',c['latest_date']),interval_seconds=int(data.get('interval_seconds',1800)),
-                     auto_login_ack=data.get('auto_login_ack') is True)
-            validate(c)
+            detect=data.get('detect_only',False)
+            auto_book=data.get('auto_book',False)
+            interval=data.get('interval_seconds',old.get('interval_seconds',900) if same_group else 900)
+            if type(detect) is not bool or type(auto_book) is not bool:
+                raise ValueError('预约模式不正确。')
+            if type(interval) is not int or interval not in (300,900,1800,3600):
+                raise ValueError('请选择每 5、15、30 或 60 分钟检查一次。')
+            c.update(email=email,schedule_id=schedule_id,auto_book=auto_book,
+                     interval_seconds=interval,priority_windows=[],auto_login_ack=data.get('auto_login_ack') is True)
+            dates={k:data.get(k) for k in DATE_FIELDS}
+            if detect:
+                c.update(detect_only=True,auto_book=False)
+                if not any(dates.values()) and same_group:
+                    dates={k:old.get(k) for k in DATE_FIELDS}
+                if dates['latest_date'] and dates['observation_latest_date'] is None:
+                    dates['observation_latest_date']=dates['latest_date']
+            c.update(dates)
+            validate_config(c)
             password=data.get('password','')
             if not isinstance(password,str) or len(password)>4096: raise ValueError('密码格式不正确。')
-            if password:
-                helper.keychain().set_password(helper.SERVICE,email,password)
-            elif old.get('email')!=email or not helper.keychain().get_password(helper.SERVICE,email):
+            if not password and not same_account:
                 raise ValueError('首次连接或更换账户时，请输入密码。')
+            # Keychain errors can include backend details. Never relay them to the browser.
+            try:
+                keys=helper.keychain()
+                has_password=bool(password)
+                if password:
+                    keys.set_password(helper.SERVICE,email,password)
+                    if old and email.casefold()!=old['email'].casefold() and keys.get_password(helper.SERVICE,old['email']) is not None:
+                        keys.delete_password(helper.SERVICE,old['email'])
+                else:
+                    has_password=bool(keys.get_password(helper.SERVICE,email))
+            except Exception:
+                raise RuntimeError('无法访问本机钥匙串。') from None
+            if not has_password:
+                raise ValueError('钥匙串中没有这个账户的密码，请重新输入。')
+            self.enabled=False
+            helper.save('resume.json',{'active':False})
+            self.persist()
             helper.save('config.json',c)
-            self.info.update(state='idle',message='账户已保存到本机，点击“开始监控”即可运行。')
+            if same_group:
+                self.account_id=secrets.token_urlsafe(24)
+            else:
+                self.reset_status()
+            self.info.update(current_visit=None,last_earlier_date=None,next_check=None,
+                             approval_id=None,can_reschedule=False,rescheduling=False)
+            if not self.info.get('receipt'):
+                self.info.update(state='idle',message='账户已保存到本机。')
+            self.persist()
             self.log('账户与预约偏好已保存。')
+            return self.account_id
 
-    def start(self):
+    def start(self,data=None):
         with self.lock:
+            self.check_account(data)
+            if self.closing: raise ValueError('正在退出 Visy。')
             if self.active(): return
             c=helper.read('config.json')
             if not c: raise ValueError('请先保存账户。')
-            validate(c)
+            if 'reschedule' in c:
+                raise ValueError('请重新登录并核对原预约，再授权改签。')
+            validate_config(c)
             self.enabled=True
+            self.run_config=c.copy()
+            self.pending_move=None
             self.stop_event.clear(); self.resume_event.clear(); self.focus_event.clear()
-            self.update(state='connecting',message='正在打开预约窗口。',next_check=None)
+            self.update(state='connecting',message='正在打开预约窗口。',next_check=None,
+                        current_visit=None,rescheduling=False)
             self.thread=threading.Thread(target=self._run,args=(c,),daemon=True,name='visa-browser')
             self.thread.start()
 
@@ -136,13 +260,30 @@ class Controller:
                 self.update(state='attention',message='无法启动或读取浏览器。请确认 Chrome 已安装、钥匙串已解锁，再重新启动。',next_check=None)
             self.log('运行中断，请查看状态提示。')
         finally:
-            if self.caffeine:
-                self.caffeine.terminate(); self.caffeine=None
-            lock.close()
+            try:
+                with self.lock:
+                    self.pending_move=None
+                    self.run_config=None
+                    self.enabled=False
+                    self.info.update(approval_id=None,can_reschedule=False,rescheduling=False)
+                    # Preserve the original unless a later submission now has its own lock.
+                    if self.archived_receipt:
+                        self.archived_receipt=False
+                        path=helper.PRIVATE/'submission.json'
+                        if not path.exists():
+                            (helper.PRIVATE/'reschedule_original.json').replace(path)
+                            self.info['receipt']=helper.read('submission.json')
+                    self.persist()
+            finally:
+                lock.close()
+                if self.caffeine:
+                    self.caffeine.terminate(); self.caffeine=None
 
     def stop(self):
         with self.lock:
             self.enabled=False
+            self.pending_move=None
+            self.info.update(approval_id=None,can_reschedule=False)
             self.stop_event.set()
             helper.save('resume.json',{'active':False})
             if self.active():
@@ -152,6 +293,15 @@ class Controller:
                 self.info.update(state='paused',message='监控已暂停。',next_check=None)
             self.persist()
 
+    def request_exit(self):
+        with self.lock:
+            self.closing=True
+            self.stop()
+
+    def wait_for_exit(self):
+        # A submission already sent must finish its read-only verification before exit.
+        if self.thread: self.thread.join()
+
     def supervise(self,c):
         crashes=0
         recovery_due=None
@@ -159,11 +309,18 @@ class Controller:
             before=self.info.get('last_check')
             try:
                 Worker(self,c).run()
-                if self.info['state'] in ('success','expired'):
+                if self.info['state'] in ('success','expired','unbooked'):
                     self.enabled=False; self.persist(); return
                 if self.stop_event.is_set(): raise Stopped()
                 raise RuntimeError('Worker exited unexpectedly')
-            except Stopped: raise
+            except Stopped:
+                # Retain the process lock between detection and the approved job.
+                with self.lock:
+                    if not self.pending_move or not self.enabled:
+                        raise
+                    c=self._begin_reschedule()
+                    crashes=0
+                    recovery_due=None
             except Exception:
                 if self.stop_event.is_set(): raise Stopped()
                 record=helper.read('submission.json')
@@ -171,7 +328,7 @@ class Controller:
                     state='success' if record.get('status')=='confirmed' else 'uncertain'
                     self.update(state=state,message='浏览器中断，已有预约记录，请核实结果。不会重复提交。',receipt=record,next_check=None)
                     self.alert('receipt',self.info['message']); return
-                if self.info['state'] in ('attention','uncertain','verifying','booking'):
+                if self.info['state'] in ('attention','uncertain','verifying','booking','existing'):
                     self.update(state='attention',message='需要人工核实的窗口已中断，请查看后恢复。',next_check=None)
                     self.alert('attention',self.info['message']); return
                 if self.info.get('last_check')!=before:
@@ -200,7 +357,12 @@ class Controller:
     def restore(self):
         saved=helper.read('runtime.json',{})
         record=helper.read('submission.json')
-        if record or saved.get('state') in ('attention','uncertain','verifying','booking','success','expired'):
+        config=helper.read('config.json',{})
+        if config.get('detect_only') or 'reschedule' in config:
+            if not record:
+                self.update(state='paused',message='请重新核对官网预约状态。',next_check=None)
+            return
+        if record or saved.get('state') in ('attention','uncertain','verifying','booking','success','expired','existing'):
             if saved.get('enabled') and not (record and record.get('status')=='confirmed'):
                 self.enabled=True
                 self.update(state='uncertain' if record else 'attention',
@@ -215,6 +377,95 @@ class Controller:
         self.start()
         if saved.get('enabled'): self.alert('service_restart','本地监控服务已重新启动，正在自动恢复。')
 
+    def _offer_reschedule(self,kw):
+        """Tie the one-use offer to the exact configuration used to log in."""
+        visit=kw.get('current_visit') or {}
+        kw['approval_id']=None
+        available=kw.get('can_reschedule') is True
+        kw['can_reschedule']=False
+        c=helper.read('config.json')
+        if not c or c!=self.run_config or self.stop_event.is_set():
+            return
+        # Seeing an existing appointment ends any earlier first-booking authorization.
+        c.update(auto_book=False,detect_only=True)
+        helper.save('config.json',c)
+        self.run_config=c
+        if not available or visit.get('city')!='Toronto':
+            return
+        try:
+            slot=datetime.strptime(visit['date']+' '+visit['time'],'%Y-%m-%d %H:%M')
+        except (KeyError,ValueError,TypeError):
+            return
+        if slot.date()<=datetime.now(TZ).date():
+            kw['message']='当前预约之前已经没有可选日期。'
+            return
+        record=helper.read('submission.json')
+        if record and not self._matches_receipt(record,visit):
+            kw['message']='本机记录和官网预约无法核对，请先确认预约结果。'
+            return
+        kw.update(approval_id=secrets.token_urlsafe(24),can_reschedule=True,
+                  last_earlier_date=(slot.date()-timedelta(days=1)).isoformat())
+
+    @staticmethod
+    def _matches_receipt(record,visit):
+        return (record.get('status')=='confirmed' and record.get('city')==visit['city']
+                and record.get('date')==visit['date']
+                and normalize_time(record.get('time') or '')==visit['time'])
+
+    def approve_reschedule(self,data):
+        with self.lock:
+            visit=self.info.get('current_visit')
+            expected={'approved','approval_id','original','earliest_date','latest_date','interval_seconds'}
+            if (set(data) not in (expected,expected|{'observation_latest_date'}) or not self.enabled or not self.active() or self.stop_event.is_set()
+                    or self.info['state']!='existing' or not self.info.get('can_reschedule')
+                    or not self.info.get('approval_id') or data.get('approval_id')!=self.info['approval_id']
+                    or data.get('approved') is not True or data.get('original')!=visit
+                    or helper.read('config.json')!=self.run_config):
+                raise ValueError('请重新核对当前账号和原预约后再授权。')
+            try:
+                first=date.fromisoformat(data['earliest_date'])
+                last=date.fromisoformat(data['latest_date'])
+                cutoff=date.fromisoformat(data.get('observation_latest_date',data['latest_date']))
+            except (KeyError,ValueError,TypeError):
+                raise ValueError('请选择最早和最晚可接受的面签日期。') from None
+            if not datetime.now(TZ).date()<=first<=last<date.fromisoformat(visit['date']):
+                raise ValueError('请选择从今天起、早于当前预约的日期范围。')
+            if cutoff<last:
+                raise ValueError('观测截止日期不能早于最晚可接受日期。')
+            interval=data.get('interval_seconds')
+            if type(interval) is not int or interval not in (300,900,1800,3600):
+                raise ValueError('请选择每 5、15、30 或 60 分钟检查一次。')
+            config=dict(self.run_config,earliest_date=first.isoformat(),latest_date=last.isoformat(),
+                        observation_latest_date=cutoff.isoformat(),interval_seconds=interval,priority_windows=[])
+            validate(config)
+            record=helper.read('submission.json')
+            if record and not self._matches_receipt(record,visit):
+                raise ValueError('已有提交需要核实，不能启动改签。')
+            self.update(state='connecting',message='正在重新核对原预约，准备监控更早日期。',next_check=None)
+            self.pending_move=(config,visit.copy(),record)
+            self.stop_event.set()
+
+    def _begin_reschedule(self):
+        saved,visit,record=self.pending_move
+        self.pending_move=None
+        if (helper.read('config.json')!=self.run_config or helper.read('submission.json')!=record
+                or self.info.get('current_visit')!=visit or self.info.get('state')!='connecting'):
+            raise Stopped()
+        # On disk the configuration permits detection only. Approval lives in this worker.
+        helper.save('config.json',saved)
+        if record:
+            (helper.PRIVATE/'submission.json').replace(helper.PRIVATE/'reschedule_original.json')
+            self.archived_receipt=True
+        helper.save('resume.json',{'active':False})
+        self.run_config=saved
+        self.account_id=secrets.token_urlsafe(24)
+        self.stop_event.clear(); self.resume_event.clear(); self.focus_event.clear()
+        self.update(state='connecting',message='正在核对原预约。',rescheduling=True,receipt=None,next_check=None)
+        self.log('已授权自动改签，正在检查指定范围内更早的面签日期。')
+        live=dict(saved,reschedule=visit)
+        del live['detect_only']
+        return live
+
     def resume(self):
         if self.active(): self.resume_event.set()
         else: self.start()
@@ -225,7 +476,12 @@ class Controller:
             if data.get('confirmed_not_booked') is not True: raise ValueError('必须先在官网确认没有预约成功。')
             record=helper.read('submission.json')
             if record:
+                if helper.read('receipt_owner.json') and not helper.read('config.json'):
+                    raise ValueError('请先连接原账号和申请组。')
+                if record.get('status')=='confirmed':
+                    raise ValueError('已确认的预约不能解除提交保护。')
                 helper.save('last_submission.json',record); (helper.PRIVATE/'submission.json').unlink()
+                (helper.PRIVATE/'receipt_owner.json').unlink(missing_ok=True)
             self.info.update(receipt=None,state='paused',message='已按你的核实结果解除提交锁。可重新启动监控。')
 
 class Server(ThreadingHTTPServer):
@@ -234,6 +490,7 @@ class Server(ThreadingHTTPServer):
         self.ctrl=controller; self.session=secrets.token_urlsafe(32); self.csrf=secrets.token_urlsafe(32)
         self.instance=secrets.token_urlsafe(16)
         super().__init__(address,Handler)
+        self.ctrl.origin=f'http://127.0.0.1:{self.server_port}'
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -265,18 +522,26 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('Sec-Fetch-Site')=='cross-site': return self.respond(403,{'error':'请从本地应用打开。'})
             html=(ROOT/'web/index.html').read_text().replace('__CSRF__',self.server.csrf)
             return self.respond(200,html,'text/html; charset=utf-8',cookie=True)
-        static={'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
+        static={'/'+name:(name,'text/javascript; charset=utf-8')
+                for name in ('app.js','controls.js','effects.js','history.js')}
+        static['/icons/visy.png']=('visy.png','image/png')
+        static['/style.css']=('style.css','text/css; charset=utf-8')
         if self.path in static:
-            name,mime=static[self.path]; return self.respond(200,(ROOT/'web'/name).read_bytes(),mime)
+            name,mime=static[self.path]
+            asset=ROOT/'web'/name
+            if not asset.is_file(): return self.respond(404,{'error':'未找到文件。'})
+            return self.respond(200,asset.read_bytes(),mime)
         if not self.authorized(): return self.respond(401,{'error':'连接已更新，请刷新应用。'})
         if self.path=='/api/status': return self.respond(200,self.server.ctrl.snapshot())
         if self.path in ('/api/observations','/api/observations.csv'):
-            c=helper.read('config.json')
-            if not c: return self.respond(200,{})
-            store=Observations(helper.PRIVATE)
-            if self.path.endswith('.csv'):
-                return self.respond(200,store.export_csv(c),'text/csv; charset=utf-8')
-            return self.respond(200,store.summary(c))
+            with self.server.ctrl.lock:
+                c=helper.read('config.json')
+                if not c or not c.get('earliest_date'): return self.respond(200,{'changes':[]})
+                store=Observations(helper.PRIVATE)
+                csv=self.path.endswith('.csv')
+                body=store.export_csv(c) if csv else store.summary(c)
+            if csv: return self.respond(200,body,'text/csv; charset=utf-8')
+            return self.respond(200,body)
         return self.respond(404,{'error':'未找到页面。'})
 
     def do_POST(self):
@@ -289,31 +554,41 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(size) or '{}')
             if not isinstance(data,dict): raise ValueError('请求格式不正确。')
             ctrl=self.server.ctrl
-            if self.path=='/api/config': ctrl.configure(data)
-            elif self.path=='/api/start': ctrl.start()
-            elif self.path=='/api/stop': ctrl.stop()
-            elif self.path=='/api/resume': ctrl.resume()
-            elif self.path=='/api/focus':
-                if not ctrl.active(): raise ValueError('预约窗口尚未打开。请先启动或核实预约。')
-                ctrl.focus_event.set()
-            elif self.path=='/api/resolve': ctrl.clear_rejected(data)
-            elif self.path=='/api/forget':
-                if ctrl.active(): raise ValueError('请先停止监控。')
-                c=helper.read('config.json')
-                if c:
-                    helper.keychain().delete_password(helper.SERVICE,c['email'])
-                    (helper.PRIVATE/'config.json').unlink()
-                ctrl.update(state='idle',message='凭据已从钥匙串移除。')
-            elif self.path=='/api/quit':
-                ctrl.stop()
-                def shutdown():
-                    if ctrl.thread: ctrl.thread.join(timeout=60)
-                    if not ctrl.active(): self.server.shutdown()
-                threading.Thread(target=shutdown,daemon=True).start()
-            else: return self.respond(404,{'error':'未找到操作。'})
-            return self.respond(200,{'ok':True})
+            result={'ok':True}
+            # Reject stale actions across tabs before resuming, clearing a lock or forgetting a group.
+            with ctrl.lock:
+                version=self.headers.get('X-Visy-Account')
+                if version is not None:
+                    ctrl.check_account({'account_id':version})
+                if self.path=='/api/config': result['account_id']=ctrl.configure(data)
+                elif self.path=='/api/start': ctrl.start(data)
+                elif self.path=='/api/stop': ctrl.stop()
+                elif self.path=='/api/reschedule': ctrl.approve_reschedule(data)
+                elif self.path=='/api/resume': ctrl.resume()
+                elif self.path=='/api/focus':
+                    if not ctrl.active(): raise ValueError('预约窗口尚未打开。请先启动或核实预约。')
+                    ctrl.focus_event.set()
+                elif self.path=='/api/resolve': ctrl.clear_rejected(data)
+                elif self.path=='/api/forget': ctrl.forget()
+                elif self.path=='/api/quit': ctrl.request_exit()
+                else: return self.respond(404,{'error':'未找到操作。'})
+            try:
+                return self.respond(200,result)
+            finally:
+                if self.path=='/api/quit':
+                    def shutdown():
+                        ctrl.wait_for_exit()
+                        self.server.shutdown()
+                    threading.Thread(target=shutdown,daemon=True).start()
         except ValueError as e: return self.respond(400,{'error':str(e)})
         except Exception: return self.respond(500,{'error':'操作未完成。请检查钥匙串权限或本地环境后重试；密码不会写入日志。'})
+
+def local_server(controller):
+    try:
+        return Server(('127.0.0.1',PORT),controller)
+    except OSError as error:
+        if error.errno!=errno.EADDRINUSE: raise
+        return Server(('127.0.0.1',PORT+1),controller)
 
 def main():
     os.umask(0o077); helper.PRIVATE.mkdir(mode=0o700,exist_ok=True); os.chmod(helper.PRIVATE,0o700)
@@ -322,22 +597,27 @@ def main():
     try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         meta=helper.read('server.json',{})
+        port=meta.get('port',PORT)
+        if port not in (PORT,PORT+1) or not meta.get('instance'): return
+        origin=f'http://127.0.0.1:{port}'
         try:
-            with urlopen(f'http://127.0.0.1:{PORT}/health',timeout=2) as r: live=json.load(r)
-            if live.get('instance')==meta.get('instance') and args.open: webbrowser.open(f'http://127.0.0.1:{PORT}/')
+            with urlopen(origin+'/health',timeout=2) as r: live=json.load(r)
+            if live.get('instance')==meta['instance'] and args.open: webbrowser.open(origin+'/')
         except Exception: pass
         return
-    server=Server(('127.0.0.1',PORT),Controller())
-    helper.save('server.json',{'port':PORT,'pid':os.getpid(),'instance':server.instance})
-    if args.open: threading.Timer(.5,lambda:webbrowser.open(f'http://127.0.0.1:{PORT}/')).start()
-    print(f'本地应用：http://127.0.0.1:{PORT}/',flush=True)
+    server=local_server(Controller())
+    helper.save('server.json',{'port':server.server_port,'pid':os.getpid(),'instance':server.instance})
+    url=server.ctrl.origin+'/'
+    if args.open: threading.Timer(.5,lambda:webbrowser.open(url)).start()
+    print(f'本地应用：{url}',flush=True)
     server.ctrl.restore()
     done=threading.Event()
     threading.Thread(target=server.ctrl.watchdog,args=(done,),daemon=True,name='visa-watchdog').start()
     try: server.serve_forever(poll_interval=.2)
-    except KeyboardInterrupt: server.ctrl.stop()
+    except KeyboardInterrupt: server.ctrl.request_exit()
     finally:
         done.set()
+        server.ctrl.wait_for_exit()
         server.server_close(); lock.close()
 
 if __name__=='__main__': main()

@@ -2,9 +2,11 @@
 import os
 import re
 import time
-from datetime import date, datetime
-from urllib.parse import urlparse
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
 import helper
+import booking_status
 from core import TZ, delay, eligible, next_aligned_check
 from observations import Observations
 
@@ -13,6 +15,39 @@ ACK_TEXT = ('I have read and understood the Privacy Act Statement, Confidentiali
 
 class Stopped(Exception): pass
 class Intervention(Exception): pass
+class Unbooked(Intervention):
+    """A completed read-only check, never permission to book."""
+
+CHANGE_RISK = re.compile(
+    r'\b(?:cancel(?:l?ing|lation|l?ed)?|payment|credit card|debit card|agree to|'
+    r'consent|accept .*?(?:terms|agreement)|additional fee|forfeit|waiver|captcha|'
+    r'verification required)\b', re.I)
+
+
+def same_calendar_form(action, selection=False):
+    """Reject a different form destination even when its visible label matches."""
+    return action.evaluate("""(button, selection) => {
+        const form = button.form;
+        const target = new URL(button.getAttribute('formaction') || form?.action || location.href, location.href);
+        if (target.origin !== location.origin || target.pathname !== location.pathname ||
+            target.search || target.hash || target.username || target.password) return false;
+        if (!selection) return true;
+        if (!form) return false;
+        const fields = ['facility_id', 'date', 'time'].map(s =>
+            document.getElementById('appointments_consulate_appointment_' + s));
+        return fields.every(field => field && field.form === form) &&
+            fields[0].selectedOptions[0]?.textContent.trim() === 'Toronto';
+    }""", selection)
+
+
+def visit_details(visit):
+    return dict(date=visit.date, time=visit.time, city=visit.city)
+
+
+def matches_receipt(visit, record):
+    return (visit.state == 'booked' and visit.date and visit.time and visit.city == 'Toronto'
+            and visit_details(visit) == dict(date=record.get('date'), city=record.get('city'),
+                                             time=normalize_time(record.get('time') or '')))
 
 
 def date_in_text(text, target):
@@ -117,7 +152,10 @@ class Worker:
 
     def on_dialog(self,d):
         msg=' '.join(d.message.split())
-        ordinary = re.fullmatch(r'Are you sure(?: you want to)? (?:schedule|book|confirm)(?: this| the| your)? appointment\??',msg,re.I)
+        verb = 'reschedule' if 'reschedule' in self.c else '(?:schedule|book|confirm)'
+        ordinary = re.fullmatch(rf'Are you sure(?: you want to)? {verb}(?: this| the| your)? appointment\??',msg,re.I)
+        if self.ctrl.stop_event.is_set():
+            ordinary = False
         if self.armed and d.type=='confirm' and ordinary:
             d.accept(); self.log('已自动确认普通预约弹窗。')
         else:
@@ -131,16 +169,29 @@ class Worker:
         self.check_rate()
         ok=self.page.get_by_role('button',name='OK',exact=True)
         if ok.is_visible(): ok.click()
-        secret=helper.keychain().get_password(helper.SERVICE,self.c['email'])
-        if not secret: raise Intervention('钥匙串中没有密码。请在账户设置中重新保存。')
         cooldown=max(0,self.last_login_attempt+(300 if self.login_failures>=3 else 60)-time.time())
         if cooldown:
             self.status('retrying','登录响应暂未完成，稍后自动重试。',next_check=time.time()+cooldown)
             self.wait(cooldown)
+        # The page can navigate during the wait. Only unlock a secret for a pending login.
+        self.stopped()
+        self.check_rate()
+        helper.trusted(self.page)
+        if not urlparse(self.page.url).path.endswith('/users/sign_in'): return
         self.phase='填写登录信息'
         self.page.get_by_label(re.compile('^Email')).fill(self.c['email'])
-        self.page.get_by_label('Password',exact=True).fill(secret)
-        del secret
+        try:
+            secret=helper.keychain().get_password(helper.SERVICE,self.c['email'])
+        except Exception:
+            raise Intervention('无法读取本机钥匙串。请解锁钥匙串并允许 Visy 访问后继续。') from None
+        if not secret: raise Intervention('钥匙串中没有密码。请在账户设置中重新保存。')
+        try:
+            self.stopped()
+            helper.trusted(self.page)
+            if not urlparse(self.page.url).path.endswith('/users/sign_in'): return
+            self.page.get_by_label('Password',exact=True).fill(secret)
+        finally:
+            del secret
         self.phase='核对登录声明'
         policy=self.page.locator('#policy_confirmed')
         if policy.count() and not policy.is_checked():
@@ -162,6 +213,10 @@ class Worker:
             else:
                 self.manual('请在官网阅读登录声明并完成登录。声明内容与授权不一致时不会自动勾选。',login=True)
                 return
+        self.stopped()
+        self.check_rate()
+        helper.trusted(self.page)
+        if not urlparse(self.page.url).path.endswith('/users/sign_in'): return
         self.phase='提交登录'
         self.last_login_attempt=time.time()
         self.page.get_by_role('button',name='Sign In',exact=True).click(timeout=15000)
@@ -185,6 +240,115 @@ class Worker:
             self.notify('登录连续未响应，正在每五分钟自动重试；尚未发现明确的验证码或密码错误。')
         self.phase='等待登录响应'
         raise RuntimeError('Login response timed out without explicit verification error')
+
+    def check_booking(self):
+        """Enter exactly one path. Missing evidence never changes the task type."""
+        self.stopped()
+        self.check_rate()
+        helper.check_blockers(self.page)
+        group = self.c['schedule_id']
+        visit = booking_status.detect(self.page, group)
+        if 'reschedule' in self.c:
+            self.require_original(visit)
+            self.ensure_calendar()
+            self.reschedule_action()
+            return
+        if visit.state == 'booked':
+            self.hold_existing(visit)
+            return
+        if self.c.get('detect_only'):
+            if visit.state == 'unbooked':
+                raise Unbooked('这个申请组还没有面签预约。请选择可接受的面签日期。')
+            raise Intervention('无法确认当前申请组的预约状态。请核对官网和申请组编号，未提交预约。')
+        # Do not skip a conflicting group summary after signing in.
+        location = urlparse(self.page.url).path
+        if visit.state == 'unknown' and not booking_status.on_calendar(self.page, group):
+            if '/schedule/' in location or '/groups' in location or self.page.locator('a[href*="/schedule/"]:visible').count():
+                raise Intervention('无法确认当前申请组的预约状态。请核对官网和申请组编号，未提交预约。')
+        self.ensure_calendar()
+        visit = booking_status.detect(self.page, group)
+        if visit.state == 'booked':
+            self.hold_existing(visit)
+        elif visit.state != 'unbooked' or not booking_status.on_calendar(self.page, group):
+            raise Intervention('无法确认此申请组是否已有预约。已暂停，请在预约窗口核对。')
+
+    def require_original(self, visit):
+        """Approval binds one prior appointment, independent of first-booking consent."""
+        if (self.c.get('detect_only') or self.c.get('city') != 'Toronto' or
+                visit.state != 'booked' or not visit.date or not visit.time or
+                visit.city != 'Toronto' or visit_details(visit) != self.c.get('reschedule')):
+            raise Intervention('原预约已变更或无法核实，请重新核对并授权改签。没有提交新预约。')
+
+    def search_bounds(self):
+        if 'reschedule' not in self.c:
+            return self.c
+        prior = date.fromisoformat(self.c['reschedule']['date'])
+        latest = min(date.fromisoformat(self.c['latest_date']), prior - timedelta(days=1))
+        if latest < max(datetime.now(TZ).date(), date.fromisoformat(self.c['earliest_date'])):
+            raise Intervention('所选区间内已没有比原预约更早的日期。请调整改签日期。')
+        return dict(self.c, latest_date=latest.isoformat())
+
+    def reschedule_action(self):
+        """Require a fresh matching visit and a single explicit, same-group change form."""
+        group = self.c['schedule_id']
+        self.stopped()
+        self.check_rate()
+        helper.check_blockers(self.page)
+        self.require_original(booking_status.detect(self.page, group))
+        action = self.page.get_by_role('button', name='Reschedule Appointment', exact=True)
+        if (not booking_status.on_calendar(self.page, group) or self.dialog_problem or
+                CHANGE_RISK.search(self.body()) or action.count() != 1 or not action.is_visible()):
+            raise Intervention('无法确认这是仅供改签的页面。请在官网核对原预约和改签要求。')
+        if not same_calendar_form(action, selection=True):
+            raise Intervention('无法核对改签表单所属的申请组或领馆。请在官网查看。')
+        return action
+
+    def can_search_earlier(self, visit):
+        if visit.state != 'booked' or not visit.date or visit.city != 'Toronto':
+            return False
+        return (booking_status.on_calendar(self.page, self.c['schedule_id']) and
+                self.page.locator('#appointments_consulate_appointment_facility_id').is_visible() and
+                self.page.locator('#appointments_consulate_appointment_date').is_visible())
+
+    def find_earlier(self, visit):
+        """Read only. Never select a date or invoke an appointment or cancellation action."""
+        group = self.c['schedule_id']
+        helper.check_blockers(self.page)
+        if not self.can_search_earlier(visit) or booking_status.detect(self.page, group) != visit:
+            raise Intervention('预约信息发生变化，请重新核对官网。')
+        limit = min(date.fromisoformat(self.c['latest_date']),
+                    date.fromisoformat(visit.date) - timedelta(days=1))
+        if limit < max(datetime.now(TZ).date(), date.fromisoformat(self.c['earliest_date'])):
+            return '所选范围内没有比当前预约更早的日期。'
+        bounds = dict(self.c, latest_date=limit.isoformat(), observation_latest_date=limit.isoformat())
+        target = helper.inspect_calendar(self.page, bounds, read_only=True)
+        self.stopped()
+        self.check_rate()
+        if booking_status.detect(self.page, group) != visit:
+            raise Intervention('预约信息发生变化，请重新核对官网。')
+        if target and eligible([target],bounds):
+            return f'发现更早的可选日期 {target.isoformat()}。具体时间和名额请到官网核对，原预约未更改。'
+        return '暂时没有符合条件的更早日期，原预约保持不变。'
+
+    def hold_existing(self, visit):
+        # Approval starts a new worker. This one never selects a date or submits.
+        details = ' · '.join(v for v in (visit.city, visit.date, visit.time) if v)
+        allowed = bool(visit.state == 'booked' and visit.city == 'Toronto' and visit.time and
+                       visit.date and date.fromisoformat(visit.date) > datetime.now(TZ).date())
+        message = (details + '。' if details else '') + (
+            '已有面签预约。请设置希望提前到的日期范围和检查间隔，再授权自动改签。' if allowed else
+            '已保留原预约。请在官网核对多伦多面签的日期和时间。')
+        self.status('existing', message, next_check=None, current_visit=visit_details(visit),
+                    can_reschedule=allowed)
+        self.notify('发现已有预约，已停止首次预约。')
+        while True:
+            try:
+                self.wait(1)
+            except Stopped:
+                raise
+            except Exception:
+                # Closing the read-only window must never restart the booking loop.
+                raise Stopped() from None
 
     def ensure_calendar(self):
         """Return to the same schedule after login and allow its form to render."""
@@ -225,11 +389,26 @@ class Worker:
         self.phase='提前准备登录'
         self.page.goto(f"{helper.ORIGIN}/en-ca/niv/schedule/{self.c['schedule_id']}/appointment",wait_until='domcontentloaded')
         self.check_rate(); self.login(); self.check_rate(); helper.check_blockers(self.page)
+        visit = booking_status.detect(self.page, self.c['schedule_id'])
+        if 'reschedule' in self.c:
+            self.require_original(visit)
+        elif visit.state == 'booked':
+            self.hold_existing(visit)
+        elif visit.state == 'unknown' and '/groups' in urlparse(self.page.url).path:
+            raise Intervention('申请组的预约状态不明确，请在预约窗口核对。')
         self.status('scheduled','登录准备完成，等待检查时间；届时重新加载最新日历。',next_check=due)
         self.wait(max(0,due-time.time()))
 
     def verify(self,record):
         if '/users/sign_in' in self.page.url: return False
+        if record.get('operation') == 'reschedule':
+            # A comparison or pending confirmation page may also show the requested slot.
+            if (self.page.locator('#appointments_consulate_appointment_date').is_visible()
+                    or self.page.get_by_role('button',name=re.compile(r'^(?:confirm|reschedule)',re.I)).count()
+                    or re.search(r'\b(?:pending|confirm your|failed|unsuccessful|no longer available)\b', self.body(),re.I)):
+                return False
+            visit = booking_status.detect(self.page, self.c['schedule_id'])
+            return bool(matches_receipt(visit, record))
         # A form with a confirm/submit button is not an authoritative receipt.
         buttons=self.page.get_by_role('button',name=re.compile(r'^(?:Schedule Appointment|Confirm(?: Appointment)?|Book Appointment)$',re.I))
         if any(b.is_visible() for b in buttons.all()): return False
@@ -238,9 +417,10 @@ class Worker:
     def mark_success(self,record):
         record.update(status='confirmed',confirmed_at=datetime.now(TZ).isoformat())
         helper.save('submission.json',record)
-        self.status('success','官网已确认预约，监控已停止。',receipt=record,next_check=None)
-        self.log('预约成功：'+record['date']+' '+record['time']+' · Toronto')
-        self.notify('多伦多面签预约成功：'+record['date']+' '+record['time'])
+        action = '改签' if record.get('operation') == 'reschedule' else '预约'
+        self.status('success',f'官网已确认{action}，监控已停止。',receipt=record,next_check=None,can_reschedule=False)
+        self.log(action+'成功：'+record['date']+' '+record['time']+' · Toronto')
+        self.notify('多伦多面签'+action+'成功：'+record['date']+' '+record['time'])
 
     def recover(self,record):
         self.status('verifying','正在只读核实已有预约，期间不会再次提交。',receipt=record,next_check=None)
@@ -248,8 +428,9 @@ class Worker:
         # Only follow the actual visible Instructions link for this schedule.
         links=self.page.get_by_role('link',name=re.compile(r'^Instructions$|^Print Instructions$',re.I))
         for link in links.all():
-            href=link.get_attribute('href') or ''
-            if f"/schedule/{self.c['schedule_id']}/" in href and link.is_visible():
+            href=urlparse(urljoin(self.page.url,link.get_attribute('href') or ''))
+            if (href.scheme=='https' and href.netloc=='ais.usvisa-info.com' and
+                    href.path.startswith(f"/en-ca/niv/schedule/{self.c['schedule_id']}/") and link.is_visible()):
                 link.click(); self.wait(2,interrupt=False)
                 if self.verify(record): self.mark_success(record); return True
                 break
@@ -257,9 +438,27 @@ class Worker:
         self.notify('预约结果暂不明确。助手已停止提交，请查看官网预约记录。')
         return False
 
+    def handle_target(self,target):
+        if self.c.get('detect_only'):
+            raise Intervention('本次只核对原预约，未授权提交。')
+        if 'reschedule' in self.c or self.c.get('auto_book') is True:
+            return self.submit(target)
+        message=f'发现符合条件的日期 {target.isoformat()}，仅提醒，未提交预约。'
+        self.log(message)
+        self.notify(message)
+        return False
+
     def submit(self,target):
         self.stopped(); self.check_rate()
-        self.status('booking','发现目标日期，正在选择时间并提交预约。',next_check=None)
+        changing = 'reschedule' in self.c
+        if self.c.get('detect_only') or self.record():
+            raise Intervention('尚未授权或已有提交记录。已停止重复提交。')
+        if changing:
+            self.reschedule_action()
+            if not eligible([target], self.search_bounds()):
+                raise Intervention('所选日期不在授权的改签范围内。')
+        self.status('booking','发现更早日期，正在核对改签时间。' if changing else
+                    '发现目标日期，正在选择时间并提交预约。',next_check=None)
         field=self.page.locator('#appointments_consulate_appointment_time')
         try:
             self.page.wait_for_function("() => [...document.querySelectorAll('#appointments_consulate_appointment_time option')].some(o=>o.value && !o.disabled)",timeout=15000)
@@ -267,40 +466,66 @@ class Worker:
             self.check_rate(); helper.check_blockers(self.page)
             self.log('日期已出现，但暂无可选时间，继续等待。'); return False
         options=field.locator('option').evaluate_all('(opts)=>opts.filter(o=>o.value&&!o.disabled).map(o=>({value:o.value,text:o.textContent}))')
+        if not options:
+            return False
         options.sort(key=lambda o:normalize_time(o['text']) or '99:99')
-        chosen=options[0]; field.select_option(chosen['value'])
-        helper.trusted(self.page)
+        chosen=options[0]
         if not normalize_time(chosen['text']): raise Intervention('无法识别面签时间，已暂停。')
+        field.select_option(chosen['value'])
+        helper.trusted(self.page)
         city=self.page.locator('#appointments_consulate_appointment_facility_id option:checked').inner_text().strip()
         actual=self.page.locator('#appointments_consulate_appointment_date').input_value()
-        if city!='Toronto' or actual!=target.isoformat() or not eligible([target],self.c):
+        if city!='Toronto' or actual!=target.isoformat() or not eligible([target],self.search_bounds()):
             raise Intervention('提交前核对失败：日期或城市发生变化。')
         if not self.page.locator('#appointments_consulate_address').filter(has_text='Toronto').is_visible():
             raise Intervention('提交前无法核对多伦多地址。')
         self.stopped(); self.check_rate()
         record=dict(status='submitting',date=target.isoformat(),time=chosen['text'],city='Toronto',at=datetime.now(TZ).isoformat())
+        if changing:
+            action = self.reschedule_action()
+            if (not action.is_enabled() or field.input_value() != chosen['value'] or
+                    field.locator('option:checked').inner_text().strip() != chosen['text'].strip()):
+                raise Intervention('改签时间已变更或不可用，未提交改签。')
+            record.update(operation='reschedule', original=self.c['reschedule'], time=normalize_time(chosen['text']))
+        else:
+            helper.require_first_booking(self.page, self.c)
+            action = self.page.get_by_role('button',name='Schedule Appointment',exact=True)
+            if not same_calendar_form(action):
+                raise Intervention('无法核对预约表单所属的申请组。请在官网查看。')
+        self.stopped(); self.check_rate()
         helper.save('submission.json',record)
-        self.status('booking','正在提交并核实预约结果，请勿关闭浏览器。',receipt=record)
+        self.status('booking','正在提交并核实改签结果，请勿关闭浏览器。' if changing else
+                    '正在提交并核实预约结果，请勿关闭浏览器。',receipt=record)
         self.armed=True
         try:
-            self.page.get_by_role('button',name='Schedule Appointment',exact=True).click(timeout=15000)
+            action.click(timeout=15000)
             confirm_clicked=False
             deadline=time.monotonic()+self.result_timeout
             while time.monotonic()<deadline:
                 # A user pause must not interrupt verification of a sent request.
-                if self.verify(record): self.mark_success(record); return True
                 if self.dialog_problem: break
+                if self.verify(record): self.mark_success(record); return True
                 text=self.body()
                 if re.search(r'appointment (?:time|slot) is no longer available|selected (?:time|appointment) is no longer available',text,re.I):
+                    if changing:
+                        self.require_original(booking_status.detect(self.page, self.c['schedule_id']))
                     record['status']='rejected'; helper.save('last_submission.json',record)
                     (helper.PRIVATE/'submission.json').unlink()
+                    self.ctrl.update(receipt=None)
                     self.log('官网明确提示名额已失效，继续监控。'); return False
                 # Only ordinary booking confirmation with matching details; never legal/payment forms.
-                confirm=self.page.get_by_role('button',name=re.compile(r'^Confirm(?: Appointment)?$',re.I))
+                confirm_text = r'^Confirm Reschedul(?:e|ing)$' if changing else r'^Confirm(?: Appointment)?$'
+                confirm=self.page.get_by_role('button',name=re.compile(confirm_text,re.I))
                 if not confirm_clicked and confirm.count()==1 and confirm.is_visible():
                     legal=re.search(r'accept.{0,30}(terms|agreement)|agree to|credit card|payment required',text,re.I)
                     matches=appointment_evidence('Appointment Confirmation\n'+text,target,record['time'])
                     if legal or not matches: break
+                    self.stopped(); self.check_rate()
+                    if changing:
+                        if (not booking_status.on_calendar(self.page, self.c['schedule_id']) or
+                                CHANGE_RISK.search(text) or not same_calendar_form(confirm) or
+                                not matches_receipt(booking_status.classify('Appointment Confirmation '+text), record)):
+                            break
                     confirm_clicked=True
                     record['status']='confirming'; helper.save('submission.json',record)
                     confirm.click(timeout=15000)
@@ -313,7 +538,12 @@ class Worker:
         return True
 
     def run(self):
-        os.environ['PLAYWRIGHT_BROWSERS_PATH']=str(helper.ROOT/'.browsers')
+        bundle=helper.ROOT/'.browsers'
+        launch={}
+        if bundle.is_dir():
+            os.environ['PLAYWRIGHT_BROWSERS_PATH']=str(bundle)
+        elif Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome').is_file():
+            launch['channel']='chrome'
         from playwright.sync_api import sync_playwright
         failures=0
         transient_failures=0
@@ -321,7 +551,7 @@ class Worker:
         due=None
         failure_message='连接暂时中断，等待后自动重试。'
         with sync_playwright() as p:
-            browser=p.chromium.launch(headless=False,chromium_sandbox=True,timeout=30000)
+            browser=p.chromium.launch(headless=False,chromium_sandbox=True,timeout=30000,**launch)
             self.status('connecting','预约窗口已启动，正在建立独立会话。')
             context=browser.new_context(locale='en-CA',timezone_id='America/Toronto')
             context.set_default_timeout(20000)
@@ -332,13 +562,14 @@ class Worker:
                 resume_at=checkpoint.get('next_check',0)
                 if checkpoint.get('active') and isinstance(resume_at,(int,float)) and 0<resume_at-time.time()<=86400:
                     due=resume_at
-                elif self.c.get('align_checks'):
-                    due=next_aligned_check(self.c)
+                # A new task checks the signed-in group immediately. Only subsequent
+                # checks and restored tasks wait for their scheduled time.
                 if (helper.PRIVATE/'resume.json').exists():
                     (helper.PRIVATE/'resume.json').unlink()
                 while True:
                     self.stopped()
-                    if datetime.now(TZ).date()>date.fromisoformat(self.c['latest_date']) and not self.record():
+                    if (not self.c.get('detect_only') and not self.record() and
+                            datetime.now(TZ).date()>date.fromisoformat(self.c['latest_date'])):
                         self.status('expired','目标日期范围已结束，监控已停止。',next_check=None); return
                     try:
                         if due and not self.record():
@@ -356,12 +587,19 @@ class Worker:
                         self.check_rate(); self.login(); self.check_rate(); self.stopped()
                         record=self.record()
                         if record:
+                            if record.get('status') == 'confirmed':
+                                visit = booking_status.detect(self.page,self.c['schedule_id'])
+                                if matches_receipt(visit,record):
+                                    self.hold_existing(visit)
                             self.recover(record)
                             # Keep receipt/browser available until stop or explicit read-only recheck.
                             while not self.ctrl.resume_event.is_set(): self.wait(1)
                             self.ctrl.resume_event.clear(); continue
-                        self.ensure_calendar()
-                        self.status('checking','正在检查多伦多可用日期。')
+                        self.status('connecting','正在核对此申请组有没有面签预约。',next_check=None)
+                        self.check_booking()
+                        bounds=self.search_bounds()
+                        self.status('checking','正在查找更早的多伦多面签日期。' if 'reschedule' in self.c else
+                                    '正在检查多伦多可用日期。')
                         sample=None
                         saved_sample=[True]
                         try:
@@ -380,8 +618,10 @@ class Worker:
                                 saved_sample[0]=False
                                 self.log('本次名额记录保存失败，预约检查继续。')
                         try:
-                            target=helper.inspect_calendar(self.page,self.c,observer=observe)
+                            target=helper.inspect_calendar(self.page,bounds,observer=observe)
                             self.check_rate(); helper.check_blockers(self.page)
+                            if 'reschedule' in self.c:
+                                self.require_original(booking_status.detect(self.page,self.c['schedule_id']))
                         except Exception:
                             if sample:
                                 try: self.observations.finish(sample,'error','calendar_read_failed')
@@ -393,11 +633,14 @@ class Worker:
                                 except Exception: self.log('观测状态保存失败。')
                         self.ctrl.update(last_check=datetime.now(TZ).isoformat())
                         self.check_rate(); self.stopped()
-                        if target and self.submit(target):
+                        if target and self.handle_target(target):
                             while not self.ctrl.resume_event.is_set(): self.wait(1)
                             self.ctrl.resume_event.clear(); continue
-                        self.log('已检查多伦多日历，暂无可预约的目标名额。')
+                        if not target: self.log('已检查多伦多日历，暂无可预约的目标名额。')
                         failures=0; transient_failures=0
+                    except Unbooked as e:
+                        self.status('unbooked',str(e),next_check=None)
+                        return
                     except (Intervention,helper.Pause) as e:
                         self.manual(str(e)); continue
                     except helper.Backoff:
@@ -432,7 +675,7 @@ class Worker:
                         continue
                     seconds=delay(self.c,failures=failures)
                     self.status('backoff' if failures else 'monitoring',
-                                failure_message if failures else '暂无目标名额，正在等待下一次检查。',
+                                failure_message if failures else '已检查日历，正在等待下一次检查。',
                                 next_check=time.time()+seconds)
                     self.wait(seconds)
             finally:

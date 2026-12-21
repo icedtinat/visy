@@ -27,6 +27,84 @@ class ReceiptRules(unittest.TestCase):
             self.assertEqual(engine.normalize_time(a),b)
         self.assertIsNone(engine.normalize_time('28:00'))
 
+class AccountTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        private=patch.object(helper,'PRIVATE',Path(tmp.name))
+        private.start(); self.addCleanup(private.stop)
+        keychain=patch('helper.keychain')
+        self.keys=keychain.start(); self.addCleanup(keychain.stop)
+        self.ctrl=app.Controller()
+        self.data=dict(email='fixture@example.invalid',schedule_id='000123',password='FAKE-TEST-PASSWORD',
+                       earliest_date='2026-12-11',latest_date='2027-01-31',observation_latest_date='2027-12-31')
+
+    def test_save_and_reuse_only_for_same_account(self):
+        self.ctrl.configure(self.data)
+        stored=helper.read('config.json')
+        self.assertFalse(stored['auto_book'])
+        self.assertEqual(stored['schedule_id'],'000123')
+        self.assertNotIn('schedule_id',self.ctrl.snapshot()['config'])
+        self.assertNotIn(self.data['password'],json.dumps(self.ctrl.snapshot()))
+        for path in helper.PRIVATE.iterdir():
+            self.assertNotIn(self.data['password'],path.read_text())
+        self.keys.return_value.get_password.return_value=self.data['password']
+        self.ctrl.configure(dict(self.data,schedule_id='',password='',auto_book=True))
+        self.keys.return_value.get_password.assert_called_once_with(helper.SERVICE,self.data['email'])
+        self.keys.return_value.set_password.assert_called_once_with(helper.SERVICE,self.data['email'],self.data['password'])
+        self.assertTrue(helper.read('config.json')['auto_book'])
+        self.ctrl.configure(dict(self.data,schedule_id='',password='',auto_book=False))
+        self.assertEqual(helper.read('config.json'),stored)
+
+    def test_one_interval_for_all_days_and_valid_observation_horizon(self):
+        data=dict(self.data,interval_seconds=900,observation_latest_date='2027-04-01')
+        self.ctrl.configure(data)
+        config=helper.read('config.json')
+        self.assertEqual((config['interval_seconds'],config['priority_windows']),(900,[]))
+        self.assertEqual(self.ctrl.snapshot()['config']['observation_latest_date'],'2027-04-01')
+        with self.assertRaises(ValueError):
+            self.ctrl.configure(dict(data,observation_latest_date='2026-10-01'))
+        self.assertEqual(config,helper.read('config.json'))
+
+    def test_account_change_requires_both_new_fields_before_keychain(self):
+        self.ctrl.configure(self.data)
+        before=helper.read('config.json')
+        self.keys.reset_mock()
+        other=dict(self.data,email='other@example.invalid',schedule_id='000456',password='FAKE-OTHER')
+        for change in ({'password':''},{'schedule_id':''},{'schedule_id':'invalid'},{'auto_book':'true'}):
+            with self.assertRaises(ValueError): self.ctrl.configure(dict(other,**change))
+        self.keys.assert_not_called()
+        self.assertEqual(helper.read('config.json'),before)
+        self.ctrl.configure(other)
+        self.keys.return_value.set_password.assert_called_once_with(helper.SERVICE,other['email'],other['password'])
+        self.assertEqual(helper.read('config.json')['schedule_id'],other['schedule_id'])
+
+    def test_missing_or_inaccessible_keychain_does_not_replace_config(self):
+        self.ctrl.configure(self.data)
+        before=helper.read('config.json')
+        self.keys.return_value.get_password.return_value=None
+        with self.assertRaises(ValueError):
+            self.ctrl.configure(dict(self.data,password='',auto_book=True))
+        self.keys.return_value.set_password.side_effect=ValueError(self.data['password'])
+        with self.assertRaises(RuntimeError) as error:
+            self.ctrl.configure(dict(self.data,auto_book=True))
+        self.assertNotIn(self.data['password'],str(error.exception))
+        self.assertEqual(helper.read('config.json'),before)
+
+    def test_only_explicit_auto_book_allows_submission(self):
+        target=date(2027,1,12)
+        with patch('engine.Observations'):
+            worker=engine.Worker(MagicMock(),{})
+        worker.notify=MagicMock()
+        worker.submit=MagicMock(return_value=True)
+        for config in ({},{'auto_book':False},{'auto_book':'true'}):
+            worker.c=config
+            self.assertFalse(worker.handle_target(target))
+            worker.submit.assert_not_called()
+        worker.notify.assert_called()
+        worker.c={'auto_book':True}
+        self.assertTrue(worker.handle_target(target))
+        worker.submit.assert_called_once_with(target)
+
 class HTTPTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.private=patch.object(helper,'PRIVATE',Path(self.tmp.name)); self.private.start()
@@ -41,6 +119,14 @@ class HTTPTests(unittest.TestCase):
         h={'Origin':self.origin,'X-CSRF-Token':self.server.csrf,'Content-Type':'application/json'}
         if headers: h.update(headers)
         return self.opener.open(Request(self.origin+'/api/'+path,json.dumps(data).encode(),h))
+    def test_stale_tab_cannot_resume_or_clear_account(self):
+        for path in ('resume','resolve','forget','stop','quit'):
+            with self.subTest(path=path), self.assertRaises(HTTPError) as rejected:
+                self.post(path,{'confirmed_not_booked':True},{'X-Visy-Account':'stale'})
+            self.assertEqual(rejected.exception.code,400)
+        self.assertFalse(self.ctrl.closing)
+        self.assertFalse(self.ctrl.stop_event.is_set())
+
     def test_requires_session(self):
         with self.assertRaises(HTTPError) as e: build_opener().open(self.origin+'/api/status')
         self.assertEqual(e.exception.code,401)
@@ -52,7 +138,7 @@ class HTTPTests(unittest.TestCase):
         with self.assertRaises(HTTPError) as e: self.opener.open(Request(self.origin+'/',headers={'Host':'evil.example'}))
         self.assertEqual(e.exception.code,403)
     def test_password_only_goes_to_keychain(self):
-        payload=dict(CONFIG,email='fixture@example.invalid',password='FAKE-TEST-PASSWORD',auto_login_ack=True)
+        payload=dict(CONFIG,email='fixture@example.invalid',schedule_id='000123',password='FAKE-TEST-PASSWORD',auto_login_ack=True)
         with patch('helper.keychain') as keys:
             self.post('config',payload).read()
             keys.return_value.set_password.assert_called_once_with(helper.SERVICE,'fixture@example.invalid','FAKE-TEST-PASSWORD')
@@ -62,7 +148,7 @@ class HTTPTests(unittest.TestCase):
         self.assertNotIn('FAKE-TEST-PASSWORD',status)
     def test_invalid_dates_rejected_before_keychain(self):
         with patch('helper.keychain') as keys:
-            with self.assertRaises(HTTPError): self.post('config',dict(CONFIG,email='a@b.c',password='fixture',earliest_date='2027-02-01'))
+            with self.assertRaises(HTTPError): self.post('config',dict(CONFIG,email='a@b.c',schedule_id='000123',password='fixture',earliest_date='2027-02-01'))
             keys.assert_not_called()
     def test_cannot_clear_without_explicit_user_resolution(self):
         helper.save('submission.json',{'status':'submitting'})
@@ -87,7 +173,65 @@ class EngineBrowserTests(unittest.TestCase):
         self.worker.notify=MagicMock(); self.worker.result_timeout=2
         self.page.on('dialog',self.worker.on_dialog)
     def tearDown(self): self.ctx.close(); self.private.stop(); self.tmp.cleanup()
-    def select(self): self.page.locator('td a').first.click()
+    def load_calendar(self):
+        self.page.goto(helper.ORIGIN+'/en-ca/niv/schedule/'+CONFIG['schedule_id']+'/appointment')
+
+    def select(self):
+        self.load_calendar()
+        self.page.locator('td a').first.click()
+
+    def test_existing_booking_stops_before_calendar(self):
+        self.html='<p>Consular Section Interview Toronto January 25, 2027 at 08:15</p>'
+        self.load_calendar()
+        self.worker.wait=MagicMock(side_effect=engine.Stopped)
+        with patch.object(self.worker,'ensure_calendar') as calendar, patch.object(self.worker,'submit') as submit:
+            with self.assertRaises(engine.Stopped):
+                self.worker.check_booking()
+            calendar.assert_not_called()
+            submit.assert_not_called()
+        final=self.ctrl.update.call_args.kwargs
+        self.assertEqual(final['state'],'existing')
+        self.assertIn('2027-01-25',final['message'])
+        self.assertNotIn('receipt',final)
+        self.assertIsNone(helper.read('submission.json'))
+
+    def test_unknown_cannot_enter_first_booking(self):
+        self.html=HTML.replace('Schedule Appointment','Continue')
+        self.load_calendar()
+        with self.assertRaises(engine.Intervention):
+            self.worker.check_booking()
+        self.assertIsNone(helper.read('submission.json'))
+
+    def test_new_booking_detected_before_click_blocks_submit(self):
+        self.select()
+        self.page.locator('body').evaluate("node=>node.append('Reschedule Appointment')")
+        with self.assertRaises(helper.Pause):
+            self.worker.submit(date(2027,1,12))
+        self.assertIsNone(helper.read('submission.json'))
+        self.assertIsNone(self.page.locator('body').get_attribute('data-submitted'))
+
+    def test_earlier_date_query_never_selects_or_submits(self):
+        self.html='<p>Consular Section Interview Toronto January 25, 2027 at 08:15</p>'+HTML.replace('Schedule Appointment','Reschedule Appointment')
+        self.load_calendar()
+        visit=engine.booking_status.detect(self.page, CONFIG['schedule_id'])
+        with patch('helper.event'):
+            self.assertIn('2027-01-12',self.worker.find_earlier(visit))
+        self.assertEqual(self.page.locator('#appointments_consulate_appointment_date').input_value(),'')
+        self.assertIsNone(self.page.locator('body').get_attribute('data-submitted'))
+        self.assertIsNone(helper.read('submission.json'))
+        self.assertEqual(self.worker.c['latest_date'],CONFIG['latest_date'])
+
+    def test_earlier_date_query_excludes_original_day_and_later(self):
+        self.html='<p>Consular Section Interview Toronto January 12, 2027 at 08:15</p>'+HTML.replace('Schedule Appointment','Reschedule Appointment')
+        self.load_calendar()
+        visit=engine.booking_status.detect(self.page, CONFIG['schedule_id'])
+        with patch('helper.event'):
+            self.assertIn('没有',self.worker.find_earlier(visit))
+        self.assertEqual(self.page.locator('#appointments_consulate_appointment_date').input_value(),'')
+        self.page.goto(helper.ORIGIN+'/fixture')
+        with self.assertRaises(engine.Intervention):
+            self.worker.find_earlier(visit)
+
     def test_normal_timeout_retries_quickly_and_caps_at_one_minute(self):
         self.worker.wait=MagicMock()
         for attempt in (1,2,3,4,10):
@@ -131,6 +275,30 @@ class EngineBrowserTests(unittest.TestCase):
     def test_calendar_still_stops_on_access_denied(self):
         self.html='<p>Access denied</p>'
         with self.assertRaises(helper.Pause): self.worker.ensure_calendar()
+
+    def test_keychain_lookup_only_when_session_expires(self):
+        self.html='<label>Email<input></label><label>Password<input type="password"></label><button onclick="location.href=\'/fixture\'">Sign In</button>'
+        with patch('helper.keychain') as keys:
+            keys.return_value.get_password.return_value='FAKE-PASSWORD'
+            self.worker.login()
+            keys.assert_not_called()
+            for count in (1,2):
+                self.worker.last_login_attempt=0
+                self.page.goto(helper.ORIGIN+'/en-ca/niv/users/sign_in')
+                self.worker.login()
+                self.assertEqual(self.page.url,helper.ORIGIN+'/fixture')
+                self.worker.login()
+                self.assertEqual(keys.return_value.get_password.call_count,count)
+            keys.return_value.get_password.assert_called_with(helper.SERVICE,self.worker.c['email'])
+
+    def test_keychain_error_requires_attention_without_leaking_details(self):
+        self.html='<label>Email<input></label><label>Password<input type="password"></label><button>Sign In</button>'
+        self.page.goto(helper.ORIGIN+'/en-ca/niv/users/sign_in')
+        with patch('helper.keychain',side_effect=RuntimeError('FAKE-SECRET')):
+            with self.assertRaises(engine.Intervention) as error:
+                self.worker.login()
+        self.assertNotIn('FAKE-SECRET',str(error.exception))
+        self.assertEqual(self.page.get_by_label('Password').input_value(),'')
 
     def test_automatic_login_with_ack(self):
         self.html=f'''<label for="email">Email *</label><input id="email"><label for="pw">Password</label><input id="pw" type="password"><input type="checkbox" id="policy_confirmed"><label for="policy_confirmed">{engine.ACK_TEXT}</label><button onclick="location.href='/fixture'">Sign In</button>'''

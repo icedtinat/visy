@@ -16,6 +16,11 @@ class ObservationTests(unittest.TestCase):
         rows=self.store.observe(key,CONFIG,list(scopes),days,now)
         self.store.finish(key,status,now=now)
         return rows
+    def test_zero_changes_differ_from_no_checks_today(self):
+        self.sample([])
+        self.assertTrue(self.store.summary(CONFIG,self.now)['checked_today'])
+        self.assertFalse(self.store.summary(CONFIG,self.now+timedelta(days=1))['checked_today'])
+
     def test_baseline_is_not_new_release(self):
         self.assertEqual(self.sample([date(2027,1,12)])[0]['kind'],'baseline')
         summary=self.store.summary(CONFIG)

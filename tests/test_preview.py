@@ -1,0 +1,401 @@
+"""Desktop UI regression tests. All requests, including the API, stay in memory."""
+from datetime import datetime, timedelta
+from pathlib import Path
+import unittest
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from playwright.sync_api import expect, sync_playwright
+
+WEB = Path(__file__).resolve().parents[1] / 'web'
+URL = 'https://visy.invalid/'
+NOW = datetime(2032, 3, 4, 12, tzinfo=ZoneInfo('America/Toronto'))
+EMAIL = 'reader@visy.invalid'
+
+
+def day(offset):
+    return (NOW.date() + timedelta(days=offset)).isoformat()
+
+
+DATES = dict(earliest_date=day(1), latest_date=day(9),
+             observation_latest_date=day(24), interval_seconds=900)
+ORIGINAL = dict(city='Toronto', date=day(10), time='09:30')
+
+
+def snapshot(state='idle', running=False, **extra):
+    configured = state != 'idle'
+    config = dict(email=EMAIL, auto_login_ack=False, detect_only=True,
+                  auto_book=False, interval_seconds=900) if configured else {}
+    return dict(state=state, configured=configured, running=running, config=config,
+                account_id='account-1' if configured else 'anonymous',
+                today=day(0), message='', logs=[], next_check=None,
+                last_check=None, receipt=None, **extra)
+
+
+class DesktopTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        chrome = Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+        cls.browser = pw.chromium.launch(channel='chrome' if chrome.is_file() else None,
+                                         headless=True, chromium_sandbox=True)
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        context = self.browser.new_context(reduced_motion='reduce', service_workers='block',
+                                           color_scheme='light', locale='zh-CN',
+                                           timezone_id='America/Toronto')
+        self.addCleanup(context.close)
+        self.status = snapshot()
+        self.observations = dict(successful_checks=0, changes=[], recent=[])
+        self.errors, self.posts = [], []
+        self.offline = False
+        self.reject = None
+        self.revoked = False
+        context.route('**/*', self.serve)
+        self.page = context.new_page()
+        self.page.set_default_timeout(3000)
+        self.page.clock.install(time=NOW)
+        self.page.on('pageerror', lambda err: self.errors.append(str(err)))
+        self.find = self.page.locator
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def serve(self, route):
+        request = route.request
+        if not request.url.startswith(URL):
+            self.errors.append('Unexpected external request')
+            return route.abort()
+        path = urlsplit(request.url).path
+        if path == '/':
+            html = (WEB / 'index.html').read_text().replace('__CSRF__', 'local-test')
+            return route.fulfill(body=html, content_type='text/html; charset=utf-8',
+                headers={'Content-Security-Policy': "default-src 'self'; img-src 'self' data:"})
+        if path == '/icons/visy.png':
+            return route.fulfill(path=WEB / 'visy.png')
+        if path in ('/app.js', '/effects.js', '/controls.js', '/history.js', '/style.css'):
+            return route.fulfill(path=WEB / path[1:])
+        if self.offline:
+            return route.abort()
+        if path == '/api/status':
+            return route.fulfill(json=self.status)
+        if path == '/api/observations':
+            return route.fulfill(json=self.observations)
+        if request.method != 'POST' or request.headers.get('x-csrf-token') != 'local-test':
+            self.errors.append('Unexpected path or missing CSRF header: ' + path)
+            return route.abort()
+        data = request.post_data_json
+        self.posts.append((path, data))
+        if self.revoked:
+            self.revoked = False
+            return route.fulfill(status=403, json={'error': '连接已更新'})
+        if self.reject == path:
+            return route.fulfill(status=400, json={'error': '请重新核对当前账号和原预约后再授权。'})
+        if path in ('/api/config', '/api/start') and data.get('account_id') != self.status['account_id']:
+            self.errors.append('Missing or stale account key')
+            return route.fulfill(status=400, json={'error': '账号已更换'})
+        if path == '/api/config':
+            self.status['config'].update({k: v for k, v in data.items()
+                                          if k not in ('password', 'schedule_id')})
+            self.status.update(state='idle', configured=True, account_id='account-' + str(len(self.posts)))
+            return route.fulfill(json={'ok': True, 'account_id': self.status['account_id']})
+        elif path == '/api/start':
+            if self.status['config'].get('detect_only'):
+                self.status.update(state='unbooked', running=False)
+            else:
+                self.monitoring()
+        elif path == '/api/reschedule':
+            self.status['config'].update({k: data[k] for k in DATES})
+            self.monitoring(rescheduling=True)
+        elif path == '/api/stop':
+            self.status.update(state='paused', running=False, next_check=None,
+                               rescheduling=False, can_reschedule=False, approval_id=None)
+        elif path == '/api/forget':
+            self.status = snapshot()
+        elif path == '/api/resolve':
+            self.status.update(receipt=None, state='paused')
+        elif path not in ('/api/quit', '/api/focus', '/api/resume'):
+            self.errors.append('Unexpected POST: ' + path)
+            return route.abort()
+        return route.fulfill(json={'ok': True})
+
+    def monitoring(self, rescheduling=False):
+        self.status.update(state='scheduled', running=True, rescheduling=rescheduling,
+                           can_reschedule=False, approval_id=None,
+                           last_check=NOW.isoformat(), next_check=NOW.timestamp() + 900)
+
+    def load(self, target='#home'):
+        self.page.goto(URL)
+        self.find(target).wait_for()
+
+    def click(self, selector):
+        self.find(selector).click()
+
+    def set_dates(self):
+        self.page.evaluate("""values => {
+          for (const [id, value] of Object.entries(values)) {
+            const field = document.getElementById(id);
+            field.value = value;
+            field.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }""", dict(earliest=day(1), latest=day(9), through=day(24), interval='900'))
+
+    def existing(self):
+        self.status = snapshot('existing', True, current_visit=ORIGINAL,
+                               last_earlier_date=day(9), can_reschedule=True,
+                               approval_id='single-use-approval')
+        self.load()
+        self.set_dates()
+
+    def test_welcome_guide_theme_and_language(self):
+        self.load('#welcome')
+        self.assertEqual(self.find('#guest-logo .brand').inner_text().strip(), '')
+        self.click('[data-theme-toggle]')
+        expect(self.find('html')).to_have_attribute('data-theme', 'dark')
+        self.click('[data-lang]')
+        expect(self.find('#welcome h1')).to_have_text('Let Your Mac Watch For U.S. Visa Interviews')
+        self.click('#welcome [data-go=guide]')
+        expect(self.find('#guide li')).to_have_count(3)
+        self.click('#guide [data-back]')
+        self.click('#get-started')
+        expect(self.find('#connect')).to_have_text('Connect & Check')
+        self.assertGreater(self.find('#guest-logo .visy-icon').bounding_box()['width'], 50)
+        self.assertFalse(self.posts)
+
+    def test_new_user_connect_book_and_pause(self):
+        self.load('#welcome')
+        self.click('#get-started')
+        for field in ('email', 'password', 'schedule-id'):
+            expect(self.find('#' + field)).to_have_value('')
+        self.click('#connect')
+        self.assertEqual(self.posts, [])
+        self.find('#email').fill(EMAIL)
+        self.find('#password').fill('fixture-password')
+        self.find('#schedule-id').fill('87654321')
+        self.click('#connect')
+        self.find('#preferences').wait_for()
+        expect(self.find('#home-title')).to_have_text('你哪几天方便参加美签面谈？')
+        self.assertEqual([path for path, _ in self.posts], ['/api/config', '/api/start'])
+        config = self.posts[0][1]
+        self.assertTrue(config['detect_only'])
+        self.assertFalse(config['auto_book'])
+        self.assertEqual(config['schedule_id'], '87654321')
+        expect(self.find('#password')).to_have_value('')
+        for field in ('earliest', 'latest'):
+            expect(self.find('#' + field)).to_have_value('')
+        self.click('#monitor')
+        expect(self.find('#date-error')).to_be_visible()
+        self.assertEqual(len(self.posts), 2)
+        self.set_dates()
+        self.click('#monitor')
+        expect(self.find('#values')).to_contain_text('15')
+        self.click('#cancel')
+        self.assertEqual(len(self.posts), 2)
+        self.click('#monitor')
+        self.click('#confirm')
+        expect(self.find('#monitor')).to_contain_text('暂停监控')
+        self.assertEqual([path for path, _ in self.posts[2:]], ['/api/config', '/api/start'])
+        job = self.posts[2][1]
+        self.assertEqual({k: job[k] for k in DATES}, DATES)
+        self.assertTrue(job['auto_book'])
+        self.assertFalse(job.get('detect_only'))
+        self.assertFalse(job.get('password'))
+        self.click('#monitor')
+        expect(self.find('#monitor')).to_contain_text('启动自动预约')
+        self.assertEqual(self.posts[-1][0], '/api/stop')
+        storage = self.page.evaluate("JSON.stringify([localStorage, sessionStorage, location.href])")
+        for value in ('fixture-password', '87654321', EMAIL):
+            self.assertNotIn(value, storage)
+
+    def test_reschedule_only_earlier_and_only_once(self):
+        self.existing()
+        expect(self.find('#home-title')).to_have_text('想把美签面谈改到更早的一天？')
+        expect(self.find('#visit')).to_contain_text('09:30')
+        self.click('.picker-trigger[aria-label="最晚可接受日期"]')
+        expect(self.find(f'.picker-menu:visible .calendar-grid [aria-label="{day(10)}"]')).to_be_disabled()
+        self.click(f'.picker-menu:visible .calendar-grid [aria-label="{day(9)}"]')
+        self.click('#monitor')
+        expect(self.find('#confirm')).to_have_text('授权并启动')
+        expect(self.find('#values')).to_contain_text('09:30')
+        self.click('#cancel')
+        self.assertEqual(self.posts, [])
+        self.click('#monitor')
+        self.click('#confirm')
+        expect(self.find('#monitor')).to_contain_text('暂停监控')
+        self.assertEqual(self.posts, [('/api/reschedule', dict(
+            approved=True, approval_id='single-use-approval', original=ORIGINAL, **DATES))])
+        self.click('#monitor')
+        expect(self.find('#monitor')).not_to_contain_text('暂停监控')
+        self.load()
+        self.assertEqual([p for p, _ in self.posts], ['/api/reschedule', '/api/stop'])
+        self.assertNotIn('授权并启动', self.find('body').inner_text())
+
+    def test_rejected_approval_does_not_fall_back_to_booking(self):
+        self.existing()
+        self.reject = '/api/reschedule'
+        self.click('#monitor')
+        self.click('#confirm')
+        expect(self.find('#toast')).to_be_visible()
+        self.assertEqual([p for p, _ in self.posts], ['/api/reschedule'])
+
+    def test_running_phases_never_allow_a_second_start(self):
+        self.status = snapshot('connecting', True)
+        self.status['config'].update(**DATES, auto_book=True, detect_only=False)
+        for state in ('connecting', 'reconnecting', 'checking', 'scheduled', 'monitoring',
+                      'retrying', 'backoff', 'recovering', 'booking', 'verifying', 'attention'):
+            with self.subTest(state=state):
+                waiting = state in ('scheduled', 'monitoring', 'retrying', 'backoff', 'recovering')
+                self.status.update(state=state, next_check=NOW.timestamp() + 900 if waiting else None)
+                self.load()
+                text = self.find('#home').inner_text()
+                for forbidden in ('启动自动预约', '启动自动改签', '授权并启动'):
+                    self.assertNotIn(forbidden, text)
+                if waiting:
+                    expect(self.find('#countdown')).to_be_visible()
+        self.assertEqual(self.posts, [])
+
+    def test_booking_status_not_verified(self):
+        self.status = snapshot('attention', True)
+        self.status['message'] = '请在预约窗口完成验证码。'
+        self.load()
+        expect(self.find('#home')).to_contain_text('验证码')
+        expect(self.find('#preferences')).to_be_hidden()
+        self.status.update(state='existing', can_reschedule=False, current_visit=ORIGINAL)
+        self.load()
+        expect(self.find('#visit')).to_contain_text('09:30')
+        self.assertNotIn('启动自动改签', self.find('#home').inner_text())
+        self.assertEqual(self.posts, [])
+
+    def test_uncertain_submission_needs_explicit_confirmation(self):
+        self.status = snapshot('uncertain')
+        self.status['receipt'] = dict(ORIGINAL, status='submitting')
+        self.load()
+        self.find('#home button').filter(has_text='解除').click()
+        expect(self.find('#confirm')).to_be_disabled()
+        self.click('#verified')
+        self.click('#confirm')
+        expect(self.find('#status')).to_contain_text('暂停')
+        self.assertEqual(self.posts, [('/api/resolve', {'confirmed_not_booked': True})])
+
+    def test_confirmed_receipt_keeps_original_and_new_time_separate(self):
+        self.status = snapshot('success')
+        self.status['receipt'] = dict(operation='reschedule', original=ORIGINAL,
+                                      date=day(1), time='08:15', city='Toronto', status='confirmed')
+        self.load()
+        expect(self.find('#home')).to_contain_text('08:15')
+        body = self.find('#home').inner_text()
+        for forbidden in ('启动自动预约', '启动自动改签', '解除'):
+            self.assertNotIn(forbidden, body)
+        self.assertEqual(self.posts, [])
+
+    def test_history_empty_and_recorded_dates(self):
+        self.status = snapshot('unbooked')
+        self.load()
+        self.click('#rail [data-go=history]')
+        expect(self.find('#history')).to_be_visible()
+        expect(self.find('#export')).to_be_hidden()
+        expect(self.find('#changes tr')).to_have_count(0)
+        rows = [dict(day=day(i+1), observed=NOW.replace(hour=11-i).isoformat(),
+                     kind=kind, target=True)
+                for i, kind in enumerate(('new', 'reappeared', 'removed'))]
+        self.observations.update(successful_checks=4, changes=rows, recent=rows)
+        self.load()
+        expect(self.find('#latest-changes tbody tr')).to_have_count(3)
+        self.click('#rail [data-go=history]')
+        expect(self.find('#export')).to_be_visible()
+        expect(self.find('#export')).to_have_attribute('href', '/api/observations.csv')
+        expect(self.find('#changes')).to_contain_text('11:00')
+        self.click('[data-lang]')
+        expect(self.find('#history h1')).to_have_text('When Did U.S. Visa Interviews Open Up?')
+        expect(self.find('#changes')).to_contain_text('09:00')
+        expect(self.find('#changes')).to_contain_text('Unavailable')
+        expect(self.find('#weekly button:last-child b')).to_have_text('2')
+        self.find('#day-filter').select_option(day(-1))
+        expect(self.find('#changes tr')).to_have_count(0)
+        self.click('#weekly button:last-child')
+        expect(self.find('#changes tbody tr')).to_have_count(3)
+
+    def test_settings_do_not_echo_login_secrets_and_disconnect(self):
+        self.status = snapshot('unbooked')
+        self.load()
+        self.click('#rail [data-go=settings]')
+        expect(self.find('#signed-in')).to_have_text(EMAIL)
+        self.click('#edit')
+        expect(self.find('#email')).to_have_value(EMAIL)
+        expect(self.find('#password')).to_have_value('')
+        expect(self.find('#schedule-id')).to_have_value('')
+        self.click('#account [data-back]')
+        self.click('#forget')
+        self.click('#cancel')
+        self.assertFalse(self.posts)
+        self.click('#forget')
+        self.click('#confirm')
+        expect(self.find('#welcome')).to_be_visible()
+        self.assertNotIn(EMAIL, self.find('body').inner_text())
+        self.assertEqual([p for p, _ in self.posts], ['/api/forget'])
+
+    def test_quit_cancellation_leaves_monitoring_intact(self):
+        self.status = snapshot('scheduled', True)
+        self.status['config'].update(**DATES, auto_book=True, detect_only=False)
+        self.monitoring()
+        self.load()
+        self.click('#rail [data-quit]')
+        self.click('#cancel')
+        expect(self.find('#monitor')).to_contain_text('暂停监控')
+        self.assertFalse(self.posts)
+        self.click('#rail [data-quit]')
+        self.click('#confirm')
+        expect(self.find('#closed')).to_be_visible()
+        self.assertEqual([p for p, _ in self.posts], ['/api/quit'])
+
+    def test_offline_does_not_start_a_task_on_reconnect(self):
+        self.offline = True
+        self.load('#offline')
+        self.offline = False
+        self.status = snapshot('expired')
+        self.status['config'].update(DATES, auto_book=True, detect_only=False,
+                                     earliest_date=day(-3), latest_date=day(-1))
+        self.page.clock.fast_forward(10000)
+        expect(self.find('#home')).to_be_visible()
+        expect(self.find('#offline')).to_be_hidden()
+        self.assertFalse(self.posts)
+
+    def test_expired_session_does_not_replay_write(self):
+        self.existing()
+        self.revoked = True
+        self.click('#monitor')
+        self.click('#confirm')
+        expect(self.find('#toast')).to_be_visible()
+        self.assertEqual([path for path, _ in self.posts], ['/api/reschedule'])
+
+    def test_calendar_and_interval_fit_narrow_screen(self):
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.status = snapshot('unbooked')
+        self.load()
+        self.click('.picker-trigger[aria-label="最早可接受日期"]')
+        box = self.find('.picker-menu.calendar:visible').bounding_box()
+        self.assertLessEqual(box['width'], 330)
+        self.assertGreaterEqual(box['x'], 0)
+        self.assertLessEqual(box['x'] + box['width'], 390)
+        expect(self.find(f'.picker-menu:visible .calendar-grid [aria-label="{day(-1)}"]')).to_be_disabled()
+        self.click(f'.picker-menu:visible .calendar-grid [aria-label="{day(1)}"]')
+        self.click('.picker-trigger[aria-label="最晚可接受日期"]')
+        self.click(f'.picker-menu:visible .calendar-grid [aria-label="{day(9)}"]')
+        expect(self.find('#through')).to_have_value(day(9))
+        self.click('.picker-trigger[aria-label="检查间隔"]')
+        self.page.get_by_role('option', name='5 分钟', exact=True).click()
+        self.click('#monitor')
+        expect(self.find('#values')).to_contain_text('5 分钟')
+        self.assertEqual(self.posts, [])
+
+    def test_original_appointment_changes_while_reviewing(self):
+        self.existing()
+        self.click('#monitor')
+        expect(self.find('#review')).to_be_visible()
+        self.status.update(current_visit=dict(ORIGINAL, time='11:45'), approval_id='new-approval')
+        self.page.clock.fast_forward(2000)
+        expect(self.find('#visit')).to_contain_text('11:45')
+        expect(self.find('#review')).to_be_hidden()
+        self.assertFalse(self.posts)

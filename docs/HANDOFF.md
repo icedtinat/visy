@@ -1,37 +1,22 @@
-# 接续开发
+# Development and verification
 
-## 当前进度
+The supported desktop entry point is `app.py`. It serves the local dashboard and a same-origin API on the loopback interface. Only macOS and Toronto B2 appointments are supported. See [中文](../README.md) or [English](../README.en.md) for installation.
 
-2026-12-20 保存 Visy 的界面设计迭代。用户当前要求是同步到另一台电脑继续开发，不是部署或开始预约。
+## Workflow
 
-新版预览在 `.design-flow/local-visa/prototype.html`，可用普通静态服务器运行。所有 CSS、JS、图标、粒子均内联，不依赖机器上的技能。画布工具为可选；普通预览不需要它。
+- The first connection requests a read-only check of a specific application group. A verified unbooked group can set an interview window, observation cutoff and interval. The user starts automatic booking after reviewing these settings.
+- An existing appointment stops the first-booking path. A separate, single-use approval identifies the current visit. Only earlier days are eligible. The worker rechecks the original appointment before submitting. No cancellation is attempted.
+- An ambiguous result locks submissions. Reconcile with the official site before clearing a failed attempt. Keep confirmed receipts. Automatic rescheduling approval is held in memory and expires when the task ends.
+- The app reads credentials through macOS Keychain. Configuration, logs, observation records and receipts stay under the ignored local data directory. Only language and theme use the dashboard’s local storage.
 
-## 已接受的设计方向
+## Run tests
 
-- 名字 Visy，中英文同名，品牌仅小图标和名称。
-- 标题直接写“美签预约”，不使用抽象口号或英文小栏目名。
-- 预约偏好是主区域；倒计时位于偏好卡片内部的小卡片。
-- 黑底、方形碎点波纹动画；可暂停，支持系统减少动态效果。
-- 领馆多选、定制日历和频率菜单、申请组保持原样。
-- 黑白双主题、完整中文与英文；城市、星期、日期和分钟应随语言切换。
-- Kubai 双色图标，统一功能尺寸。已导出 SVG，继续预览无需安装技能。
+Install the dependencies as described in the README and use Google Chrome for the browser regression suite. From the project root, run
 
-## 当前边界
+```sh
+.venv/bin/python -B -m unittest discover -s tests
+```
 
-预览不调用本地 API，应用偏好只改演示状态，刷新重置。现有后端仍有 Toronto / B2 及加拿大站点的特定逻辑。多领馆、账号组发现和新版 UI 到真实服务的连接尚未实现。不要把预览模拟成功当作真实预约成功。
+The suite uses temporary storage and isolated browser contexts. Desktop integration tests use the loopback API and replace the appointment worker. Worker tests serve local fixtures and intercept external requests. Keep real credentials and sessions out of tests. Passing these checks does not verify compatibility with a live appointment site.
 
-`config.example.json` 已去掉个人申请编号，并关闭自动预约。运行前须由使用者在本机配置自己的账号与申请编号；现有旧版配置入口未完整支持新用户，不能直接依赖。
-
-## 后续重点
-
-1. 按最终界面确认后，接入状态、偏好和观测 API。
-2. 提取 country / facility / city / timezone 适配，不仅替换下拉框。
-3. 显示本机心跳与上次成功检查，保留限流、验证码、未知提交结果的处理。
-4. 账号存操作系统凭据库，所有配置与记录存 .private，默认只观察。
-5. 提交前复核整个申请组、领馆、日期与时间；已有预约不可自动取消或改期。
-6. 改善预览代码结构：拆出组件、样式、完整词典，减少多轮内联脚本叠加。修复演示偏好在所有摘要页之间的同步，补充键盘与窄屏测试。
-7. 开源前选择主项目许可证，单独保留第三方图标条款并完成脱敏检查。
-
-## 已做验证
-
-设计流程检查通过；内联脚本语法检查通过。浏览器中验证过明暗与语言切换、领馆多选、日历跨月、应用反馈、动画暂停/恢复。此次同步没有在真实官网执行登录或预约，也未重新验证整个旧版后端。
+When sharing files, export a reviewed commit with `git archive`. Exclude local data, environment files, browser profiles and generated artifacts. Check license terms before sharing.

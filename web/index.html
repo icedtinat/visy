@@ -1,16 +1,197 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="__CSRF__"><title>早一点 · 多伦多美签助手</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body>
-<div class="app-shell"><aside><div class="brand"><span class="logo">↗</span>早一点</div><div class="sub">TORONTO VISA HELPER</div><nav aria-label="主导航"><button id="nav-home" class="nav-active">◉　预约监控</button><button id="nav-settings">☷　账户与偏好</button></nav><div class="sidefoot"><b>只在这台 Mac 上运行</b>保持开机、联网<br>关闭网页不会停止监控<button id="quit">退出应用</button></div></aside>
-<main class="body"><div class="top"><span class="app-title">你的美签预约助手</span><span class="badge" id="connection">本机运行</span></div><div id="toast" role="status" hidden></div>
-<section id="setup" class="panel" hidden><div class="eyebrow">TORONTO / B2</div><h1 id="form-title">把等位置这件事，交给它。</h1><p>连接账户后持续检查。登录过期自动重连，找到符合条件的位置直接预约。</p>
-<form id="account-form" class="form"><div class="field"><label for="email">美签账户邮箱</label><input id="email" name="email" type="email" placeholder="you@example.com" autocomplete="username" maxlength="254" required></div><div class="field"><label for="password">账户密码</label><input id="password" name="password" type="password" placeholder="保存到这台 Mac 的钥匙串" autocomplete="off" maxlength="4096"><span class="field-help" id="password-hint">不会发送到第三方，也不会保存在聊天中。</span></div>
-<div class="preferences-grid"><div class="field"><label for="earliest">最早面签日期</label><input id="earliest" type="date" value="2026-12-11" required></div><div class="field"><label for="latest">最晚面签日期</label><input id="latest" type="date" value="2027-01-31" required></div></div>
-<div class="field"><label for="interval">平时的检查间隔</label><select id="interval"><option value="1800">30 分钟（默认）</option><option value="3600">60 分钟</option><option value="900">15 分钟</option></select><span class="field-help">周一至周五每 5 分钟；遇到限流会自动延长间隔。</span></div>
-<label class="policy-check"><input id="auto-ack" type="checkbox"><span>允许自动登录时勾选以下相同的登录声明。<a href="https://ais.usvisa-info.com/en-ca/niv/information/privacy_policy" target="_blank" rel="noopener noreferrer">阅读官网声明 ↗</a></span></label>
-<p class="policy-note">“I have read and understood the Privacy Act Statement, Confidentiality Statement (Non-U.S. Citizens only), Privacy Policy, and Terms of Use.”<br>勾选表示你已阅读并理解该声明。声明文字变化时暂停；验证码需要在官网完成。</p>
-<div class="callout">只预约 Toronto · B2，按所选日期自动提交并核实。请确认 DS-160 的领馆地点为 Toronto。不会自动取消或更改已有预约。</div>
-<div class="actions"><button class="btn primary" id="save" type="submit">保存账户并开始监控</button><button class="btn" type="button" id="cancel-edit" hidden>返回</button></div><button class="btn quiet danger" id="forget" type="button" hidden>移除保存的账户密码</button></form></section>
-<section id="dashboard" class="panel" hidden></section>
-<section id="observations" class="observation-panel" hidden aria-label="名额观测记录"></section>
-<div class="footer">早一点 · 本地预约助手　／　时间均按多伦多当地时间显示<br>实际名额以官网为准；验证码、条款变化或不明确的预约结果可能需要你处理。</div></main></div>
-<dialog id="resolve-dialog"><h2>先确认官网没有预约</h2><p>这会解除防重复提交保护。请先检查官网的预约记录，只有确认没有预约成功时再继续。</p><label class="policy-check"><input type="checkbox" id="resolve-check"><span>我已在官网确认，没有预约成功。</span></label><div class="actions"><button class="btn primary" id="resolve-confirm" disabled>解除提交锁</button><button class="btn" id="resolve-cancel">取消</button></div></dialog>
-</body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="__CSRF__">
+  <title>Visy · 多伦多美国签证面谈助手</title>
+  <link rel="icon" type="image/png" href="/icons/visy.png">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/effects.js"></script>
+  <script defer src="/controls.js"></script>
+  <script defer src="/history.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<div class="shell setup-shell" id="shell">
+  <aside class="rail" id="rail" hidden>
+    <div class="brand"><span class="visy-icon"><img src="/icons/visy.png" width="1306" height="1205" alt="Visy"></span></div>
+    <nav>
+      <button class="nav-item" data-go="home"><span class="nav-icon" data-icon="home"></span><span data-en="Home">主页</span></button>
+      <button class="nav-item" data-go="history"><span class="nav-icon" data-icon="chart-bar"></span><span data-en="Date History">日期记录</span></button>
+      <button class="nav-item" data-go="guide"><span class="nav-icon" data-icon="globe"></span><span data-en="Guide">教程</span></button>
+      <button class="nav-item" data-go="settings"><span class="nav-icon" data-icon="settings"></span><span data-en="Settings">设置</span></button>
+    </nav>
+    <div class="rail-bottom">
+      <strong><span data-en="Running On This Mac">在这台 Mac 上运行</span></strong>
+      <p><span data-en="Keep your Mac awake and online.">请保持电脑唤醒并联网。</span></p>
+      <button class="link" data-quit><span data-en="Quit App">退出应用</span></button>
+    </div>
+  </aside>
+  <main class="main">
+    <canvas class="page-pixels" aria-hidden="true"></canvas>
+    <header class="top">
+      <div id="guest-logo"><div class="brand"><span class="visy-icon"><img src="/icons/visy.png" width="1306" height="1205" alt="Visy"></span></div></div>
+      <div id="crumb" hidden><span data-en="Canada">加拿大</span>　/　<span id="page-name"></span></div>
+      <div class="controls">
+        <button class="control" data-lang>English</button>
+        <button class="control" data-theme-toggle aria-label="切换外观"></button>
+      </div>
+    </header>
+    <div class="content">
+      <div id="offline" role="alert" class="notice" hidden><span data-en="Local service unavailable. Reopen the app and wait for it to reconnect.">无法连接本机服务。请重新打开应用，连接恢复后再操作。</span></div>
+      <div id="toast" role="alert" class="notice" hidden></div>
+      <section id="welcome" data-page hidden>
+        <div class="intro">
+          <div class="intro-copy">
+            <div class="scope"><span data-en="Toronto · U.S. B2 Visitor Visa">多伦多 · 美国 B2 签证</span></div>
+            <h1><span data-en="Let Your Mac Watch For U.S. Visa Interviews">预约美签面谈，&#10;不用天天刷官网</span></h1>
+            <p class="lead"><span data-en="Choose when you can get to Toronto. Visy can look for your first interview or help move an existing appointment to an earlier day.">告诉 Visy 哪几天方便去多伦多。还没约上，它会帮你找空位。已经约好了，也可以请它留意更早的时间。</span></p>
+            <ol class="quick-steps">
+              <li><strong><span data-en="Check Your Appointment Status">先看看有没有预约</span></strong><p><span data-en="Connect your visa account to check your group’s booking.">连接美签官网账号，查看申请组的预约情况。</span></p></li>
+              <li><strong><span data-en="Choose Days That Work For You">选出方便面谈的日子</span></strong><p><span data-en="Set the first and last days you can attend and how often to check.">填好最早和最晚能去的日期，选多久查一次。</span></p></li>
+              <li><strong><span data-en="Let Visy Try To Book An Opening">有合适的空位就尝试预约</span></strong><p><span data-en="Keep your Mac awake and online. Moving an existing appointment requires your approval.">启动后保持电脑联网、唤醒。改签前会单独征得你的授权。</span></p></li>
+            </ol>
+            <div class="actions">
+              <button class="button primary" id="get-started" data-go="account"><span data-en="Connect Account">连接账号</span><span data-icon="circle-chevron-right"></span></button>
+              <button class="button" data-go="guide"><span data-en="How It Works">使用教程</span></button>
+            </div>
+            <p class="intro-note"><span data-en="Keep your password in Keychain on this Mac. No booking agent needs it.">密码保存在本机钥匙串，无需提供给代办。</span></p>
+          </div>
+          <div class="calendar-art" aria-hidden="true">
+            <div class="calendar-paper">
+              <div class="row"><span data-icon="calendar"></span><span data-en="Toronto">多伦多</span></div>
+              <strong id="month"></strong><div class="month-week" id="week"></div><div class="month-dates" id="days"></div>
+              <div class="date-key"><span></span><span data-en="Today">今天</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="account" data-page hidden>
+        <div class="form-layout">
+          <form id="account-form" method="post" class="panel" autocomplete="off">
+            <h1 id="account-title"></h1>
+            <div class="field"><label for="email"><span data-en="Visa Website Email">美签预约官网的登录邮箱</span></label>
+              <input id="email" type="email" required maxlength="254" autocomplete="username" dir="ltr"></div>
+            <div class="field"><label for="password"><span data-en="Password">账号密码</span></label>
+              <input id="password" type="password" required autocomplete="off" maxlength="4096" aria-describedby="password-hint">
+              <small id="password-hint"></small></div>
+            <div class="field"><label for="schedule-id"><span data-en="Application Group ID">申请组编号</span></label>
+              <input id="schedule-id" type="text" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required aria-describedby="group-hint">
+              <small id="group-hint"><span data-en="Sign in to the appointment site and copy the digits after /schedule/ in your group’s URL.">登录官网，在申请组页面的网址里找到 /schedule/ 后面的数字。</span></small></div>
+            <label class="consent"><input type="checkbox" id="auto-ack"><span><span data-en="I have read and understood the statement below and allow it to be checked automatically when the wording matches.">我已阅读并理解下方声明，允许助手在自动登录时勾选相同的声明。</span></span></label>
+            <p class="fine muted" lang="en">“I have read and understood the Privacy Act Statement, Confidentiality Statement (Non-U.S. Citizens only), Privacy Policy, and Terms of Use.”</p>
+            <a class="fine" href="https://ais.usvisa-info.com/en-ca/niv/information/privacy_policy" target="_blank" rel="noopener noreferrer"><span data-en="Read The Official Statement ↗">查看官网声明 ↗</span></a>
+            <div class="actions">
+              <button class="button primary" id="connect" type="submit"><span data-en="Connect &amp; Check">连接并检查</span></button>
+              <button class="button" type="button" data-back><span data-en="Back">返回</span></button>
+            </div>
+          </form>
+          <aside class="side-note">
+            <span class="guide-icon" data-icon="globe"></span>
+            <h2><span data-en="What Happens When I Connect?">连接后会做什么？</span></h2>
+            <p><span data-en="Visy checks whether your group has a U.S. visa interview. Complete verification in the official window. Nothing is booked or changed at this step.">先看你选的申请组有没有美国签证面谈预约。需要验证时，请在官网窗口完成。这一步不会预约或改签。</span></p>
+            <h2><span data-en="Where Is My Password Stored?">我的密码存在哪里？</span></h2>
+            <p><span data-en="Your password is saved in this Mac’s Keychain. Your local browser submits it to the official appointment site when signing in. No agent needs access.">密码保存在这台 Mac 的钥匙串里。需要登录时，本机浏览器会将密码提交给预约官网。无需把密码交给代办人员。</span></p>
+            <p><span data-en="Your email, group ID and date history are stored locally. Use your own computer and account.">邮箱、申请组编号和日期记录保存在本机。请使用你自己的电脑和账号。</span></p>
+          </aside>
+        </div>
+      </section>
+      <section id="home" data-page hidden>
+        <div class="row"><div><h1 id="home-title"></h1></div><span class="muted"><span data-en="Toronto">多伦多</span> · B2</span></div>
+        <div class="panel monitor spaced"><div class="pref-editor">
+          <div class="move-visit" id="visit" hidden><div>
+            <span class="guide-icon" data-icon="calendar"></span>
+            <span><small id="visit-label"></small><strong id="visit-date"></strong></span>
+          </div><span id="visit-city"></span></div>
+          <div class="compact-check">
+            <canvas class="pixel-scene" aria-hidden="true"></canvas>
+            <div class="check-copy">
+              <div class="check-title"><span data-icon="clock"></span><span id="check-label"></span></div>
+              <div class="clock-line"><strong id="countdown" role="timer" class="countdown"></strong><strong id="status" role="status" class="paused-title"></strong></div>
+              <p id="last-check"></p>
+            </div>
+            <div class="check-actions"><button class="button primary" id="monitor" type="button" data-monitor></button></div>
+          </div>
+          <div id="status-info">
+            <p id="detail" class="muted"></p>
+            <div class="actions" id="extra" hidden></div>
+          </div>
+          <form id="preferences" novalidate hidden>
+            <div class="preference-fields">
+              <div class="field"><label for="earliest"><span data-en="Earliest Acceptable Date">最早可接受日期</span></label><input id="earliest" type="date" required></div>
+              <div class="field"><label for="latest"><span data-en="Latest Acceptable Date">最晚可接受日期</span></label><input id="latest" type="date" required></div>
+              <div class="field"><label for="through"><span data-en="Check Dates Through">观测截止日期</span></label><input id="through" type="date" required></div>
+              <div class="field"><label for="interval"><span data-en="Check Interval">检查间隔</span></label>
+                <select id="interval"><option value="300" data-en="5 Minutes">5 分钟</option><option value="900" data-en="15 Minutes">15 分钟</option><option value="1800" data-en="30 Minutes">30 分钟</option><option value="3600" data-en="60 Minutes">60 分钟</option></select>
+              </div>
+            </div>
+            <p class="error" id="date-error" role="alert" hidden></p>
+          </form>
+        </div></div>
+        <div class="home-updates">
+          <div class="panel">
+            <div class="row"><h2><span data-en="Recent Changes In Availability">最近开放和关闭的面谈日期</span></h2><button class="link" data-go="history"><span data-en="View All">查看全部</span></button></div>
+            <div id="latest-changes"></div>
+          </div>
+          <div class="panel"><h2><span data-en="Today’s Openings And Closures">今天的可约日期变化</span></h2><div id="daily"></div></div>
+        </div>
+      </section>
+      <section id="history" data-page hidden>
+        <div class="row"><div><h1><span data-en="When Did U.S. Visa Interviews Open Up?">最近什么时候有美签面谈空位？</span></h1></div>
+          <a class="button" href="/api/observations.csv" id="export" download="visy.csv" hidden><span data-en="Export CSV">导出 CSV</span></a></div>
+        <div class="panel spaced"><h2><span data-en="New And Reopened Dates By Day">过去 7 天新增和重新开放的日期</span></h2>
+          <div id="weekly"></div><p class="muted"><span data-en="Past seven days, by the Toronto time when each change was seen. A date can have multiple interview times.">过去七天，按首次看到变化的多伦多当地时间统计。一个日期可能有多个面签时段。</span></p></div>
+        <div class="panel spaced"><div class="row"><h2><span data-en="When Did Availability Change?">按小时查看这一天的变化</span></h2><select id="day-filter"></select></div>
+          <div id="hours"></div><div id="changes"></div></div>
+      </section>
+      <section id="settings" data-page hidden>
+        <h1><span data-en="Your Account And This Mac">账号和本机设置</span></h1>
+        <div class="settings-stack">
+          <div class="panel"><h2><span data-en="Your U.S. Visa Account">你连接的美签账号</span></h2><strong id="signed-in"></strong>
+            <p class="muted" id="account-note"></p>
+            <div class="actions">
+              <button class="button" id="edit" data-go="account"><span data-en="Update Account">更新账号</span></button>
+              <button class="button" id="forget"><span data-en="Disconnect Account">断开账号</span></button>
+            </div>
+          </div>
+          <div class="panel"><h2><span data-en="Do Checks Continue If I Close This Tab?">关掉网页后还会检查吗？</span></h2>
+            <p><span data-en="Closing this tab leaves the local service running. Quitting the app, shutting down or sleeping interrupts checks.">关闭这个标签页后，本机服务仍可继续运行。退出应用、关机或休眠会中断检查。</span></p>
+            <button class="button" data-quit><span data-en="Quit App">退出应用</span></button>
+          </div>
+        </div>
+      </section>
+      <section id="guide" data-page class="guide" hidden>
+        <h1><span data-en="From Sign-In To A U.S. Visa Interview">从登录到约好美签面谈</span></h1>
+        <p class="lead"><span data-en="Start by connecting your account. Visy checks your current booking and guides you through either a first appointment or a change to an earlier date.">第一次预约和改签都从连接账号开始。Visy 会先查看你的预约状态，再告诉你下一步怎么做。</span></p>
+        <ol class="quick-steps">
+          <li><strong><span data-en="Check Whether You Already Have An Appointment">登录官网，查查有没有预约</span></strong>
+            <p><span data-en="Enter your sign-in email, password and group ID. Complete verification in the official window. Your group’s appointment status is checked first.">输入官网邮箱、密码和申请组编号。登录后会先检查有没有预约。需要验证时，请在官网窗口完成。</span></p></li>
+          <li><strong><span data-en="Choose When You Can Get To Toronto">接下来，哪几天方便去多伦多？</span></strong>
+            <p><span data-en="Choose the first and last days you can attend. Check Dates Through sets how far ahead to record availability. For a change, choose dates before your appointment.">选出你能去的最早和最晚日期。观测截止日期决定日历记录到哪一天。已有预约时，只能选比原预约更早的日期。</span></p></li>
+          <li><strong><span data-en="Review Your Dates And Start Monitoring">核对日期，让电脑帮你等空位</span></strong>
+            <p><span data-en="Review the dates and start. The app tries the earliest opening in range. Rescheduling requires approval and never cancels your original appointment first. Monitoring stops on success.">核对后启动。助手会尝试预约范围内最早可用的时间。改签需单独授权，不会先取消原预约。成功后自动停止。</span></p></li>
+        </ol>
+        <div class="panel spaced"><h2><span data-en="Why Am I Still Waiting After Several Days?">已经查了好几天，为什么还没约到？</span></h2>
+          <p><span data-en="Openings depend on the consulate. Someone else may take a time between checks. There’s no guaranteed wait time. Stay online, keep your computer awake and leave the app running.">只有领馆放出合适的名额才能预约。两次检查之间名额也可能被约走，无法保证何时成功。请保持联网，别让电脑休眠或退出应用。</span></p>
+          <p><span data-en="If a submission is unclear, check your appointment on the official site before trying again.">如果提交结果不明确，请先到官网核实，避免重复提交。</span></p>
+        </div>
+        <div class="actions"><button class="button primary" id="guide-next"></button><button class="button" data-back><span data-en="Back">返回</span></button></div>
+      </section>
+      <section id="closed" data-page hidden><h1><span data-en="Monitoring Has Stopped">已停止监控</span></h1><p><span data-en="You can close this tab. Check your monitoring status when you reopen the app.">可以关闭这个标签页。下次启动后，请重新核对监控状态。</span></p></section>
+      <footer class="footer"><span><span data-en="Personal Use · Runs Locally">个人自用 · 在本机运行</span></span><span data-en="Toronto Local Time">多伦多当地时间</span></footer>
+    </div>
+  </main>
+</div>
+<dialog class="panel start-modal" id="review" aria-labelledby="review-title">
+  <h2 id="review-title"></h2>
+  <dl id="values" class="review-values"></dl>
+  <p id="review-note"></p>
+  <label class="consent" id="unlock" hidden><input id="verified" type="checkbox"><span data-en="I checked the official site and confirmed this submission did not succeed.">我已登录官网，确认本次提交没有成功。</span></label>
+  <div class="actions modal-actions">
+    <button type="button" class="button primary" id="confirm"></button>
+    <button type="button" class="button" id="cancel" autofocus><span data-en="Cancel">取消</span></button>
+  </div>
+</dialog>
+</body>
+</html>

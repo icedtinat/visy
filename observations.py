@@ -7,7 +7,8 @@ import os
 import sqlite3
 import uuid
 from collections import defaultdict
-from datetime import datetime
+from contextlib import closing
+from datetime import datetime, timedelta
 from core import TZ, eligible
 
 
@@ -20,7 +21,7 @@ class Observations:
     def __init__(self,root):
         self.path=root/'observations.sqlite3'
         root.mkdir(mode=0o700,parents=True,exist_ok=True)
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.executescript('''
             CREATE TABLE IF NOT EXISTS attempts (
               id TEXT PRIMARY KEY, context TEXT NOT NULL, started TEXT NOT NULL,
@@ -46,14 +47,14 @@ class Observations:
     def begin(self,c,now=None):
         key=uuid.uuid4().hex
         stamp=(now or datetime.now(TZ)).astimezone(TZ).isoformat()
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute('INSERT INTO attempts VALUES (?,?,?,?,?,?)',(key,context_key(c),stamp,None,'checking',None))
         return key
 
     def observe(self,attempt,c,scopes,days,now=None):
         now=(now or datetime.now(TZ)).astimezone(TZ); stamp=now.isoformat(); context=context_key(c)
         days=sorted(set(days)); target=set(eligible(days,c,now.date())); discovered=[]
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             for scope in sorted(set(scopes)):
                 visible=[d.isoformat() for d in days if d.isoformat().startswith(scope+'-')]
                 if db.execute('SELECT 1 FROM snapshots WHERE attempt=? AND scope=?',(attempt,scope)).fetchone():
@@ -81,17 +82,23 @@ class Observations:
 
     def finish(self,attempt,status,reason=None,now=None):
         if status not in ('ok','error','interrupted'): raise ValueError('Invalid observation status')
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute('UPDATE attempts SET ended=?,status=?,reason=? WHERE id=?',
                        ((now or datetime.now(TZ)).astimezone(TZ).isoformat(),status,reason,attempt))
 
-    def summary(self,c):
+    def summary(self,c,now=None):
         context=context_key(c)
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             attempts=[dict(r) for r in db.execute('SELECT * FROM attempts WHERE context=? ORDER BY started',(context,))]
             found=[dict(r) for r in db.execute('SELECT * FROM discoveries WHERE context=? ORDER BY observed DESC',(context,))]
         completed={a['id'] for a in attempts if a['status']=='ok'}
         found=[r for r in found if r['attempt'] in completed]
+        today=(now or datetime.now(TZ)).astimezone(TZ).date()
+        start=(today-timedelta(days=6)).isoformat()
+        # Public rows contain no internal attempt or account keys.
+        events=[dict(day=r['day'],observed=r['observed'],kind=r['kind'],target=bool(r['target']))
+                for r in found if r['kind'] in ('new','reappeared','removed')]
+        changes=[r for r in events if start<=r['observed'][:10]<=today.isoformat()]
         by_attempt=defaultdict(list)
         for row in found: by_attempt[row['attempt']].append(row)
         buckets=defaultdict(lambda:dict(checks=0,hits=0,target_hits=0))
@@ -104,17 +111,17 @@ class Observations:
             bucket['hits']+=bool(new); bucket['target_hits']+=any(r['target'] for r in new)
         hourly=[dict(weekday=d,hour=h,**v) for (d,h),v in sorted(buckets.items())]
         return dict(successful_checks=good,failed_checks=sum(a['status']=='error' for a in attempts),
-                    sample_days=len(sampled),first_observation=attempts[0]['started'] if attempts else None,
+                    checked_today=today.isoformat() in sampled,sample_days=len(sampled),first_observation=attempts[0]['started'] if attempts else None,
                     new_dates=sum(r['kind'] in ('new','reappeared') for r in found),
                     target_new_dates=sum(r['kind'] in ('new','reappeared') and r['target'] for r in found),
                     baseline_dates=sum(r['kind']=='baseline' for r in found),
-                    recent=found[:12],hourly=hourly,
+                    recent=events[:12],changes=changes,hourly=hourly,
                     sufficient=good>=100 and len(sampled)>=14)
 
     def export_csv(self,c):
         out=io.StringIO(); w=csv.writer(out)
         w.writerow(['observed_at_toronto','previous_observation_at','appointment_date','observation_type','matches_target','observation_gap_seconds'])
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             for r in db.execute("SELECT d.* FROM discoveries d JOIN attempts a ON a.id=d.attempt WHERE d.context=? AND a.status='ok' ORDER BY d.observed",(context_key(c),)):
                 w.writerow([r['observed'],r['after_observation'] or '',r['day'],r['kind'],bool(r['target']),r['gap_seconds'] if r['gap_seconds'] is not None else ''])
         return '\ufeff'+out.getvalue()

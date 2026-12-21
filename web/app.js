@@ -1,73 +1,535 @@
 'use strict';
-const $=id=>document.getElementById(id);
-let csrf=document.querySelector('meta[name="csrf-token"]').content;
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let current=null,editing=false,formReady=false,busy=false,quitting=false,lastRender="";
-const timefmt=new Intl.DateTimeFormat('zh-CN',{timeZone:'America/Toronto',hour:'2-digit',minute:'2-digit',hour12:false});
-function toast(msg,error=false){$('toast').textContent=msg;$('toast').classList.toggle('error',error);$('toast').hidden=false;}
-let reconnecting=null,connectionLost=false;
-async function renewSession(){
-  if(!reconnecting)reconnecting=(async()=>{
-    const r=await fetch('/',{credentials:'same-origin',cache:'no-store'});
-    if(!r.ok)throw Error('本地助手暂未响应');
-    const doc=new DOMParser().parseFromString(await r.text(),'text/html');
-    const token=doc.querySelector('meta[name="csrf-token"]')?.content;
-    if(!token)throw Error('本地连接验证失败');
-    csrf=token;
-  })().finally(()=>{reconnecting=null;});
-  return reconnecting;
-}
-async function api(path,data,retry=true){
-  const r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',credentials:'same-origin',headers:data===undefined?{}:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:data===undefined?undefined:JSON.stringify(data)});
-  if(retry&&(r.status===401||r.status===403)){
-    await renewSession();
-    if(data===undefined)return api(path,undefined,false);
-    throw Error('本地连接已恢复，请再点击一次。');
-  }
-  const value=await r.json();if(!r.ok)throw Error(value.error||'请求未完成');return value;
-}
-async function action(name,data={}){if(busy)return;busy=true;try{await api(name,data);$('toast').hidden=true;await refresh();}catch(e){toast(e.message,true);}finally{busy=false;}}
-function btn(action,label,primary=false){return `<button class="btn ${primary?'primary':''}" data-action="${action}">${label}</button>`;}
-function facts(c){return `<div class="facts"><div><label>领馆</label><strong>Toronto · 多伦多</strong></div><div><label>签证</label><strong>B2</strong></div><div><label>最晚面签</label><strong>${esc(c.latest_date||'2027-01-31')}</strong></div></div>`;}
-function showForm(s){$('setup').hidden=false;$('dashboard').hidden=true;if(!formReady){const c=s.config||{};$('email').value=c.email||'';$('password').value='';$('earliest').value=c.earliest_date||'2026-12-11';$('latest').value=c.latest_date||'2027-01-31';$('interval').value=c.interval_seconds||1800;$('auto-ack').checked=!!c.auto_login_ack;$('password').required=!s.configured;$('form-title').textContent=s.configured?'账户与预约偏好':'把等位置这件事，交给它。';$('password-hint').textContent=s.configured?'留空保留已保存的密码；填写新密码将更新钥匙串。':'密码只发送给本机服务，并存入 macOS 钥匙串。';$('save').textContent=s.configured?'保存并恢复监控':'保存账户并开始监控';$('cancel-edit').hidden=!s.configured;$('forget').hidden=!s.configured;formReady=true;}$('save').disabled=busy||s.running;}
-function render(s){current=s;const fingerprint=JSON.stringify({s,editing});if(fingerprint===lastRender){tick();return;}lastRender=fingerprint;$('connection').textContent=['attention','uncertain','verifying'].includes(s.state)?'本机运行 · 监控等待处理':s.running?'本机运行 · 监控已启动':'本机运行 · 监控未启动';$('nav-settings').classList.toggle('nav-active',editing);$('nav-home').classList.toggle('nav-active',!editing);if(!s.configured||editing){showForm(s);return;}$('setup').hidden=true;$('dashboard').hidden=false;const state=s.state,c=s.config;let html='<div class="eyebrow">TORONTO / B2</div>';let actions='';
-if(state==='success'){html+='<div class="bigicon">✓</div><h1>约到了，监控已停止。</h1><p>官网已确认匹配的日期、时间和领馆。</p>';}else if(state==='uncertain'||state==='verifying'){html+='<h1>先核实这次预约的结果</h1><p>'+esc(s.message)+'</p>';}else if(state==='booking'){html+='<h1>找到位置，正在自动预约</h1><p>'+esc(s.message)+'</p>';}else if(state==='reconnecting'){html+='<h1>登录过期，正在自动恢复</h1><p>'+esc(s.message)+'</p><ul class="steps"><li><b>✓</b>识别会话过期</li><li><b>◌</b>从钥匙串读取凭据并重新登录</li><li><b>○</b>恢复多伦多日历检查</li></ul>';}else if(state==='attention'){html+='<h1>这一步，需要你处理</h1><div class="callout amber">'+esc(s.message)+'</div><p>在预约窗口完成登录后会自动恢复。其他问题处理完可点“已处理，继续”。</p>';}else if(state==='expired'){html+='<h1>目标日期范围已结束</h1><p>已停止监控，没有自动扩大日期或城市范围。</p>';}else if(state==='paused'||state==='idle'){html+='<h1>准备好时，继续找位置。</h1><p>'+esc(s.message)+'</p><div class="hero"><div class="state">Ⅱ　监控未运行</div><h2>随时开始</h2>'+facts(c)+'</div>';}else if(state==='recovering'){html+='<h1>监控中断，正在自动恢复</h1><p>'+esc(s.message)+'</p><div class="hero"><div class="state">自动恢复中</div><h2><span id="countdown">—</span><small>后重开浏览器</small></h2>'+facts(c)+'</div>';}else if(state==='retrying'){html+='<h1>页面加载未完成，正在自动重试</h1><p>'+esc(s.message)+'</p><div class="hero"><div class="state">◷　短暂重试等待</div><h2><span id="countdown">—</span><small>后再次尝试</small></h2>'+facts(c)+'</div>';}else if(state==='backoff'){html+='<h1>'+(/网站|限流/.test(s.message)?'网站繁忙，先等一会儿':'连接暂时中断，稍后重试')+'</h1><p>'+esc(s.message)+'</p><div class="hero"><div class="state">◷　退避等待中</div><h2><span id="countdown">—</span><small>后再次尝试</small></h2>'+facts(c)+'</div>';}else if(state==='monitoring'||state==='scheduled'){html+='<h1>正在为你寻找更早的日期</h1><div class="hero"><div class="state"><span class="dot"></span>'+ (state==='scheduled'?'等待检查 · 届时自动登录':'监控中 · 登录有效') +'</div><h2><span id="countdown">—</span><small>后再次检查</small></h2><p>'+esc(s.message)+'</p>'+facts(c)+'</div>';}else{html+='<h1>正在检查你的预约账户</h1><p>'+esc(s.message)+'</p><ul class="steps"><li><b>◌</b>连接官方预约网站</li><li><b>○</b>检查多伦多面签日期</li></ul>'+facts(c);}
-if(s.receipt){const r=s.receipt;html+=`<div class="receipt"><header>${state==='success'?'官网确认的预约':'已保存的提交记录 · 尚待核实'}</header><h2>${esc(r.date)}</h2><p>${esc(r.time)} · ${esc(r.city)} · 多伦多时间</p></div>`;}
-if(state==='success'){actions=btn(s.running?'focus':'resume','查看／核实官网预约',true)+(s.running?btn('stop','关闭预约窗口'):'');}
-else if(['uncertain','verifying'].includes(state)){actions=btn('resume','重新核实',true)+(s.running?btn('focus','打开官网窗口')+btn('stop','停止核实'):btn('resolve','已确认未预约，解除提交锁'));}
-else if(state==='attention'){actions=s.running?btn('focus','打开预约窗口',true)+btn('resume','已处理，继续')+btn('stop','暂停监控'):btn('start','重新启动',true)+btn('settings','更新账户');}
-else if(state==='booking'){actions='<span class="note">正在提交并核实，普通确认会自动完成。</span>';}
-else if(state==='expired'){actions=btn('settings','修改日期范围',true);}
-else{actions=s.running?btn('stop','暂停监控')+btn('focus','查看预约窗口'):btn('start','开始监控',true)+btn('settings','账户与偏好');}
-html+='<div class="actions">'+actions+'</div>';html+='<div class="timeline"><h3>最近动态</h3>'+(s.logs.length?s.logs.slice(-7).reverse().map(l=>`<div class="row"><time>${esc(timefmt.format(new Date(l.at)))}</time><span>${esc(l.message)}</span></div>`).join(''):'<div class="activity-empty">启动后，检查与预约进展会显示在这里。</div>')+'</div>';
-$('dashboard').innerHTML=html;tick();}
-function tick(){const el=$('countdown');if(el&&current?.next_check){let n=Math.max(0,Math.ceil(current.next_check-Date.now()/1000));el.textContent=n>=3600?`${Math.floor(n/3600)}:${String(Math.floor(n%3600/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`:`${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`;}}
-async function refresh(){try{const s=await api('status');if(connectionLost){connectionLost=false;$('toast').hidden=true;lastRender='';}render(s);}catch(e){connectionLost=true;$('connection').textContent=quitting?'应用已退出':'正在重新连接本地服务';if(!quitting)toast('正在自动重连本地助手；连接恢复后会自动更新监控状态。',true);}}
-async function settings(){if(current?.running){await action('stop');toast('正在暂停监控。停止后即可保存修改。');}editing=true;formReady=false;render(current);}
-$('nav-settings').onclick=settings;$('nav-home').onclick=()=>{editing=false;render(current);};$('cancel-edit').onclick=()=>{editing=false;render(current);};
-$('dashboard').addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b)return;const cmd=b.dataset.action;if(cmd==='settings')return settings();if(cmd==='resolve'){$('resolve-check').checked=false;$('resolve-confirm').disabled=true;return $('resolve-dialog').showModal();}await action(cmd);});
-$('account-form').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;$('save').disabled=true;toast('正在保存到本机钥匙串。若 macOS 弹出权限提示，请在本机处理。');try{const data={email:$('email').value,password:$('password').value,earliest_date:$('earliest').value,latest_date:$('latest').value,interval_seconds:Number($('interval').value),auto_login_ack:$('auto-ack').checked};await api('config',data);$('password').value='';data.password='';editing=false;formReady=false;await api('start',{});$('toast').hidden=true;await refresh();}catch(err){toast(err.message,true);}finally{busy=false;$('save').disabled=!!current?.running;}});
-$('forget').onclick=async()=>{if(!confirm('从本机钥匙串移除这个助手保存的密码？'))return;await action('forget');editing=false;formReady=false;await refresh();};
-$('resolve-check').onchange=()=>{$('resolve-confirm').disabled=!$('resolve-check').checked;};$('resolve-cancel').onclick=()=>$('resolve-dialog').close();$('resolve-confirm').onclick=async()=>{if(!$('resolve-check').checked)return;await action('resolve',{confirmed_not_booked:true});$('resolve-dialog').close();};
-$('quit').onclick=async()=>{if(current?.running&&!confirm('退出应用将停止监控。若预约已提交，会先核实结果。确定退出？'))return;try{await api('quit',{});quitting=true;toast('正在退出应用。之后可双击“早一点.app”重新打开。');}catch(e){toast(e.message,true);}};
-setInterval(()=>{if(!quitting)refresh();},2000);setInterval(tick,1000);refresh();
 
-const observationTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'America/Toronto',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
-async function loadObservations(){
-  if(quitting)return;
-  try{
-    const s=await api('observations');const panel=$('observations');
-    if(s.successful_checks===undefined){panel.hidden=true;return;}
-    panel.hidden=false;
-    const recent=(s.recent||[]).slice(0,8);
-    const kinds={baseline:'初始记录',new:'新出现',reappeared:'再次出现',removed:'已消失'};
-    const weekdays=['周一','周二','周三','周四','周五','周六','周日'];
-    const rows=(s.hourly||[]).filter(h=>h.checks>=3).sort((a,b)=>b.target_hits/b.checks-a.target_hits/a.checks || b.hits/b.checks-a.hits/a.checks).slice(0,8);
-    panel.innerHTML='<h2>名额观测记录</h2><p class="note">观测至 2027-12-31；仅预约 2027-02-15（含）以前。记录的是本机发现时间，初次读取不算新放号。</p>'+`<div class="facts"><div><label>成功检查</label><strong>${s.successful_checks} 次</strong></div><div><label>覆盖天数</label><strong>${s.sample_days} 天</strong></div><div><label>新出现的日期</label><strong>${s.new_dates}</strong></div><div><label>符合目标的新日期</label><strong>${s.target_new_dates}</strong></div></div>`+
-    '<div class="note">'+(s.sufficient?'已有跨日样本，可初步比较发现比例；仍不能据此保证放号时刻。':'样本仍少，暂不推断重点时段。首次看到的日期不计入新增统计。')+'</div>'+
-    (recent.length?'<table><thead><tr><th>发现时间（多伦多）</th><th>面签日期</th><th>观测</th></tr></thead><tbody>'+recent.map(r=>`<tr><td>${esc(observationTime.format(new Date(r.observed)))}</td><td>${esc(r.day)}${r.target?' · 符合目标':''}</td><td>${esc(kinds[r.kind])}${r.gap_seconds>7200?' · 间隔较长':''}</td></tr>`).join('')+'</tbody></table>':'<div class="activity-empty">记录已启用，等待下一次日历检查。没有观察到名额时也会记录检查次数。</div>')+
-    '<details><summary>按星期和小时查看样本</summary><p class="note">每行至少 3 次成功检查；分母是该时段的检查次数。超过 2 小时的观测间隔不计入时段发现率。</p>'+
-    (rows.length?'<table><thead><tr><th>当地时段</th><th>检查次数</th><th>发现新日期的检查</th><th>发现目标日期的检查</th></tr></thead><tbody>'+rows.map(r=>`<tr><td>${weekdays[r.weekday]} ${String(r.hour).padStart(2,'0')}:00</td><td>${r.checks}</td><td>${r.hits}/${r.checks}</td><td>${r.target_hits}/${r.checks}</td></tr>`).join('')+'</tbody></table>':'<p class="note">还没有达到展示所需的时段样本。</p>')+'</details><a href="/api/observations.csv" download="toronto-observations.csv">下载名额观测记录 CSV ↗</a>';
-  }catch(e){/* Monitoring stays independent of statistics display. */}
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+const t = (zh, en) => root.lang === 'en' ? en : zh;
+const show = (id, visible) => { $(id).hidden = !visible; };
+const set = (id, text) => { $(id).textContent = text; };
+const time = iso => new Date(iso).toLocaleTimeString('en-GB', {
+  hour:'2-digit', minute:'2-digit', timeZone:'America/Toronto'
+});
+const dateIds = ['earliest','latest','through'];
+let csrf = document.querySelector('meta[name="csrf-token"]').content;
+let current, page, pageKey, formKey, pending, records, refreshing, renewal;
+let busy = false, stopped = false, waitingForStop = false, historyVersion = 0;
+
+function preferences(key, value) {
+  // Only appearance and language go into browser storage.
+  try {
+    if (value) localStorage.setItem('visy.' + key, value);
+    return localStorage.getItem('visy.' + key);
+  } catch { return null; }
 }
-loadObservations();setInterval(loadObservations,30000);
+root.lang = preferences('language') === 'en' ? 'en' : 'zh-CN';
+root.dataset.theme = preferences('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+const translations = Array.from(document.querySelectorAll('[data-en]'), el => [el, el.textContent]);
+function translate() {
+  document.title = t('Visy · 多伦多美国签证面谈助手','Visy · U.S. Visa Interviews In Toronto');
+  for (const [el, zh] of translations) el.textContent = t(zh, el.dataset.en);
+  window.paintVisyIcons();
+  if (current && !stopped) {
+    render(current, true);
+    window.drawHistory(records, current.today);
+    if (page === 'account') accountHints();
+  }
+  window.syncVisyControls();
+}
+document.querySelector('[data-lang]').onclick = () => {
+  root.lang = t('en','zh-CN');
+  preferences('language', root.lang);
+  translate();
+};
+document.querySelector('[data-theme-toggle]').onclick = () => {
+  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  preferences('theme', root.dataset.theme);
+  window.paintVisyIcons();
+};
+
+function warn(msg) {
+  set('toast', msg);
+  show('toast', !!msg);
+  if (msg) $('toast').scrollIntoView({block:'nearest'});
+}
+
+async function renew() {
+  const response = await fetch('/', {cache:'no-store'});
+  const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+  const token = doc.querySelector('meta[name="csrf-token"]')?.content;
+  if (!response.ok || !token) throw Error(t('请重新打开应用。','Please reopen the app.'));
+  csrf = token;
+}
+
+async function api(path, data, retry = true) {
+  const options = data === undefined ? {cache:'no-store'} : {
+    method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,
+      'X-Visy-Account':data.account_id || current.account_id},
+    body:JSON.stringify(data)
+  };
+  const r = await fetch('/api/' + path, options);
+  if (retry && (r.status === 401 || r.status === 403)) {
+    renewal ||= renew().finally(() => { renewal = null; });
+    await renewal;
+    if (data === undefined) return api(path, undefined, false);
+    // Never repeat a write after reconnecting.
+    throw Error(t('连接已更新，请核对后重试。','Connection renewed. Check your settings and try again.'));
+  }
+  const result = await r.json();
+  if (!r.ok) {
+    const english = /钥匙串/.test(result.error) ? 'Unlock Keychain and check your password.' :
+      /原账号|原申请组/.test(result.error) ? 'Reconnect the original account and group to verify the saved submission.' :
+      'Check your account, dates and current status before retrying.';
+    throw Error(t(result.error || '操作未完成，请重试。', english));
+  }
+  return result;
+}
+
+function clearSecrets() {
+  $('password').value = $('schedule-id').value = '';
+}
+window.addEventListener('pagehide', clearSecrets);
+function accountHints() {
+  const same = current.configured && $('email').value.trim() === current.config.email;
+  $('password').required = $('schedule-id').required = !same;
+  set('account-title', current.configured ? t('更新美签官网账号','Update Your U.S. Visa Account') : t('连接你的美签官网账号','Connect Your U.S. Visa Account'));
+  set('password-hint', same ? t('密码和申请组编号留空时沿用本机记录。','Leave the password and group ID blank to reuse the saved values.') :
+    t('保存到本机钥匙串，用于在官网重新登录。','Saved to Keychain for signing in again on the official site.'));
+}
+$('email').oninput = () => { clearSecrets(); $('auto-ack').checked = false; accountHints(); };
+
+function monthView(today) {
+  const [year, month, day] = today.split('-').map(Number);
+  const date = new Date(year, month - 1, 1);
+  set('month', date.toLocaleDateString(root.lang, {year:'numeric', month:'long'}));
+  const cell = text => { const span = document.createElement('span'); span.textContent = text; return span; };
+  $('week').replaceChildren(...[...t('日一二三四五六','SMTWTFS')].map(cell));
+  const length = new Date(year, month, 0).getDate();
+  $('days').replaceChildren(...Array.from({length:length + date.getDay()}, (_,i) => {
+    const n = i - date.getDay() + 1, span = cell(n > 0 ? n : '');
+    if (n === day) span.className = 'today';
+    return span;
+  }));
+}
+
+function navigate(name) {
+  if (name !== 'closed' && !current) return;
+  if (!current?.configured && !['welcome','account','guide','closed'].includes(name)) name = 'welcome';
+  if (name === 'account' && current.running) return;
+  const guest = !current?.configured || name === 'account' || name === 'closed';
+  if (page !== name) {
+    clearSecrets();
+    warn('');
+    if (name === 'account') {
+      $('email').value = current.config.email || '';
+      $('auto-ack').checked = !!current.config.auto_login_ack;
+      accountHints();
+    } else {
+      $('email').value = '';
+      $('auto-ack').checked = false;
+    }
+    window.scrollTo(0, 0);
+  }
+  page = name;
+  $('shell').classList.toggle('setup-shell', guest);
+  show('rail', !guest);
+  show('guest-logo', guest);
+  show('crumb', !guest);
+  document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.id !== page; });
+  document.querySelectorAll('.nav-item').forEach(el => {
+    const active = el.dataset.go === page;
+    el.classList.toggle('sel', active);
+    if (active) { set('page-name', el.textContent); el.setAttribute('aria-current', 'page'); }
+    else el.removeAttribute('aria-current');
+  });
+  if (page === 'welcome') monthView(current.today);
+  if (page === 'guide') set('guide-next', current.configured ? t('回到主页','Go Home') : t('连接账号','Connect Account'));
+  if (page === 'history') loadHistory();
+}
+document.querySelectorAll('[data-go]').forEach(el => el.onclick = () => navigate(el.dataset.go));
+document.querySelectorAll('[data-back]').forEach(el => el.onclick = () =>
+  navigate(!current.configured ? 'welcome' : page === 'account' ? 'settings' : 'home'));
+$('guide-next').onclick = () => navigate(current.configured ? 'home' : 'account');
+
+async function loadHistory() {
+  if (!current?.configured || stopped) return;
+  const version = ++historyVersion;
+  let result;
+  try { result = await api('observations'); } catch { result = null; }
+  if (version !== historyVersion || !current.configured || stopped) return;
+  records = result;
+  window.drawHistory(result, current.today);
+}
+
+function constraints() {
+  $('latest').min = $('earliest').value || current.today;
+  $('through').min = $('latest').value || $('latest').min;
+  window.syncVisyControls();
+}
+function fillDates(s, move, editable) {
+  const c = s.config;
+  const key = JSON.stringify([s.account_id,c.email,c.earliest_date,c.latest_date,c.observation_latest_date,
+    c.interval_seconds,s.today,s.last_earlier_date,move,editable]);
+  if (formKey === key) return;
+  formKey = key;
+  const limit = move ? s.last_earlier_date : '';
+  const valid = value => value && (!editable || value >= s.today && (!limit || value <= limit));
+  $('earliest').min = s.today;
+  $('earliest').max = $('latest').max = limit || '';
+  $('earliest').value = valid(c.earliest_date) ? c.earliest_date : '';
+  $('latest').value = valid(c.latest_date) ? c.latest_date : '';
+  $('through').value = c.observation_latest_date >= s.today ? c.observation_latest_date : '';
+  $('interval').value = String(c.interval_seconds || 900);
+  for (const id of [...dateIds, 'interval']) $(id).disabled = !editable;
+  show('date-error', false);
+  constraints();
+}
+for (const id of dateIds) $(id).onchange = () => {
+  if (id === 'latest' && $('through').value < $('latest').value) $('through').value = $('latest').value;
+  show('date-error', false);
+  constraints();
+};
+
+function readDates() {
+  constraints();
+  const bad = dateIds.find(id => !$(id).validity.valid);
+  if (bad) {
+    const msg = bad === 'through' ? t('观测截止日期不能早于最晚面签日期。','Choose a cutoff on or after your last interview date.') :
+      current.state === 'existing' ? t('请从今天起选择早于原预约、先后顺序正确的日期。','Choose dates in order, from today to the day before your appointment.') :
+      t('请从今天起，依次选择最早和最晚可接受日期。','Choose the first and last dates you can attend, starting today.');
+    set('date-error', msg);
+    show('date-error', true);
+    const trigger = $(bad).closest('.field').querySelector('.picker-trigger');
+    trigger?.setAttribute('aria-invalid', 'true');
+    trigger?.focus();
+    return;
+  }
+  return {earliest_date:$('earliest').value, latest_date:$('latest').value,
+    observation_latest_date:$('through').value, interval_seconds:Number($('interval').value)};
+}
+
+function review(kind, title, description, label, values = [], dates) {
+  pending = {kind, dates, key:pageKey};
+  set('review-title', title);
+  set('review-note', description);
+  set('confirm', label);
+  $('values').replaceChildren(...values.map(([name, value]) => {
+    const row = document.createElement('div');
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = name;
+    dd.textContent = value;
+    row.append(dt, dd);
+    return row;
+  }));
+  show('values', !!values.length);
+  show('unlock', kind === 'resolve');
+  $('verified').checked = false;
+  $('confirm').disabled = kind === 'resolve';
+  $('review').showModal();
+}
+$('verified').onchange = () => { $('confirm').disabled = !$('verified').checked; };
+$('cancel').onclick = () => $('review').close();
+$('review').onclose = () => { pending = null; };
+
+function startReview(move) {
+  const dates = readDates();
+  if (!dates) return;
+  const v = current.current_visit;
+  const rows = [[t('预约账号','Account'), current.config.email],[t('面谈地点','Consulate'), t('多伦多','Toronto') + ' · B2']];
+  if (move) rows.push([t('当前预约','Current Appointment'), v.date + ' · ' + v.time]);
+  rows.push([t('可以参加面谈的日期','Available Interview Dates'), dates.earliest_date + ' – ' + dates.latest_date],
+    [t('观测截止日期','Check Dates Through'), dates.observation_latest_date],
+    [t('检查间隔','Check Interval'), dates.interval_seconds / 60 + t(' 分钟',' min')]);
+  review(move ? 'reschedule' : 'book', move ? t('找到更早的面谈时间，就自动改签吗？','Move Your Interview If An Earlier Date Opens?') : t('这些日期都方便去美签面谈吗？','Do These U.S. Visa Interview Dates Work For You?'),
+    move ? t('授权后，会为当前申请组自动改签到范围内最早可用的时间。不会先取消原预约。暂停或退出后需重新授权。','Approve an automatic move to the earliest opening in range for this group. Your original booking is never cancelled first. Pausing or quitting ends this approval.') :
+      t('启动后，会为当前申请组自动提交范围内最早可用的面签时间。请确保组内所有人都能前往。','Starting allows automatic booking of the earliest opening in range for your group. Check that everyone can attend.'),
+    move ? t('授权并启动','Authorize & Start') : t('启动自动预约','Start Auto-Booking'), rows, dates);
+}
+
+$('forget').onclick = () => review('forget', t('断开账号？','Disconnect Account?'),
+  t('会移除钥匙串里的密码、本机账号设置和日期记录。为避免重复提交，已有提交回执会保留，需用原账号和申请组核实。','This removes the password from Keychain, local settings and date history. Submission receipts are retained to prevent duplicate bookings. Reconnect the original account and group to verify them.'),
+  t('断开账号','Disconnect'));
+document.querySelectorAll('[data-quit]').forEach(el => el.onclick = () => review('quit',
+  t('退出应用？','Quit The App?'), t('本机服务会停止，无法继续检查名额。改签需要重新授权。','This stops local checks. You will need to authorize rescheduling again.'),
+  t('停止并退出','Stop & Quit')));
+$('confirm').onclick = () => {
+  if (!pending || busy || (pending.kind === 'resolve' && !$('verified').checked)) return;
+  const {kind, dates, key} = pending;
+  $('review').close();
+  if (key !== pageKey) return;
+  const s = current;
+  if (kind === 'book') return configure({email:s.config.email,auto_book:true,detect_only:false,
+    auto_login_ack:!!s.config.auto_login_ack,...dates});
+  if (kind === 'reschedule') return action(kind, {...dates,approved:true,approval_id:s.approval_id,original:s.current_visit});
+  return action(kind, kind === 'resolve' ? {confirmed_not_booked:true} : {});
+};
+$('preferences').onsubmit = event => event.preventDefault();
+$('account-form').onsubmit = event => {
+  event.preventDefault();
+  if (busy || current.running) return;
+  const data = {email:$('email').value.trim(), password:$('password').value, schedule_id:$('schedule-id').value.trim(),
+    auto_login_ack:$('auto-ack').checked, auto_book:false, detect_only:true,
+    interval_seconds:current.config.interval_seconds || 900};
+  clearSecrets();
+  configure(data);
+};
+
+
+function dashboardTitle(s, canMove, ready, moving, changed) {
+  switch (s.state) {
+    case 'success':
+      return changed ? t('你的美签面谈已经改到更早的日期了','Your U.S. Visa Interview Has Moved Up')
+        : t('你的美签面谈约好了','Your U.S. Visa Interview Is Booked');
+    case 'existing':
+      return canMove ? t('想把美签面谈改到更早的一天？','Want An Earlier U.S. Visa Interview?')
+        : t('先核对已有的美签面谈预约','Check Your Existing U.S. Visa Interview');
+    case 'attention':
+      return t('需要你到美签官网确认一下','Check Your Account On The Visa Website');
+    case 'uncertain':
+      return t('美签面谈约好了吗？请先到官网核实','Check Whether Your Interview Was Booked');
+    case 'verifying':
+      return t('正在向官网核实面谈预约结果','Checking Your Booking With The Visa Website');
+    case 'booking':
+      return s.rescheduling ? t('找到更早的空位，正在申请改签','Requesting An Earlier Interview')
+        : t('找到合适的空位，正在申请预约','Requesting An Interview In Your Date Range');
+    case 'expired':
+      return t('上次选的日期已过，重新选一段时间吧','Choose New Interview Dates');
+    case 'reconnecting':
+      return t('正在登录你的美签官网账号','Signing In To Your U.S. Visa Account');
+    case 'paused':
+      return s.config.detect_only ? t('再看一下你的美签面谈预约','Recheck Your U.S. Visa Interview')
+        : t('准备好继续找美签面谈空位了吗？','Ready To Look For Interviews Again?');
+  }
+  if (ready) return t('你哪几天方便参加美签面谈？','When Can You Attend Your U.S. Visa Interview?');
+  if (moving) return t('正在帮你找更早的美签面谈时间','Looking For An Earlier U.S. Visa Interview');
+  if (!s.running || s.config.detect_only) return t('查看你的美签面谈预约','Check Your U.S. Visa Interview Status');
+  return t('正在帮你找合适的美签面谈时间','Looking For A U.S. Visa Interview That Fits');
+}
+
+// A worker may be waiting for verification or a one-time approval, not monitoring.
+function homeState(s) {
+  const c = s.config, state = s.state;
+  const existing = state === 'existing';
+  const canMove = existing && s.running && s.can_reschedule && s.approval_id && s.current_visit && s.last_earlier_date;
+  const ready = !s.running && !s.receipt && (state === 'unbooked' ||
+    (!c.detect_only && ['idle','expired','paused'].includes(state)));
+  const active = s.running && !existing && (s.rescheduling || !c.detect_only);
+  const editable = !!(canMove || ready);
+  const changed = s.receipt?.operation === 'reschedule';
+  const moving = existing || s.rescheduling || (state === 'success' && changed);
+  const receipt = ['success','verifying','uncertain'].includes(state) ? s.receipt : null;
+  const visit = receipt || s.current_visit;
+  show('visit', !!visit);
+  set('visit-label', receipt && state !== 'success' ? t('待确认的美签面谈时间','Interview Time Awaiting Confirmation') :
+    state === 'success' ? t('官网已确认','Confirmed Appointment') : t('你原定的美签面谈时间','Your Current U.S. Visa Interview'));
+  set('visit-date', visit ? [visit.date, visit.time].filter(Boolean).join(' · ') : '');
+  set('visit-city', visit?.city === 'Toronto' ? t('多伦多','Toronto') : visit?.city || '');
+  set('home-title', dashboardTitle(s, canMove, ready, moving, changed));
+
+  const pause = t('暂停监控','Pause Monitoring');
+  const verify = t('重新核对预约','Check Appointment');
+  const focus = t('打开官网窗口','View Appointment Window');
+  const close = t('关闭官网窗口','Close Appointment Window');
+  const retry = ['recovering','retrying','backoff'].includes(state);
+  const counting = !!(s.running && s.next_check && (retry || ['monitoring','scheduled'].includes(state)));
+  const phase = {
+    connecting:t('正在核对预约状态','Checking Account'), checking:t('正在查看可约日期','Checking For Openings'),
+    scheduled:t('已安排检查','Check Scheduled'), monitoring:t('监控中','Monitoring'),
+    reconnecting:t('正在重新登录','Signing In Again'), recovering:t('正在恢复监控','Restoring Session'),
+    retrying:t('稍后重试','Retrying'), backoff:t('等待重试','Waiting To Retry'),
+    attention:t('需要你处理','Action Needed'), uncertain:t('预约结果待核实','Result Unclear'),
+    verifying:t('正在核实结果','Verifying Result'), booking:s.rescheduling ? t('正在改签','Rescheduling') : t('正在预约','Booking'),
+    success:changed ? t('改签成功','Rescheduled') : t('预约成功','Appointment Confirmed'),
+    existing:canMove ? t('等待授权改签','Awaiting Your Approval') : t('已有预约，暂不能改签','Booked · Change Unavailable'), unbooked:t('还没有预约','No Appointment Yet'),
+    paused:t('监控已暂停','Monitoring Paused'), expired:t('日期范围已过','Date Range Ended'),
+    idle:t('等待启动','Ready To Start')
+  };
+  const secondaries = [];
+  let key = s.running ? 'stop' : 'start';
+  let label = s.running ? pause : verify;
+  let detail = '';
+  if (ready || canMove) {
+    key = canMove ? 'move' : 'book';
+    label = canMove ? t('启动自动改签','Start Auto-Rescheduling') : t('启动自动预约','Start Auto-Booking');
+    detail = canMove ? t('选好你能去的日期。授权后，Visy 会尝试改到这段时间里最早的空位，不会先取消原预约。','Choose your dates. Once authorized, Visy will try the earliest opening without cancelling your original booking first.') :
+      t('选好日期和检查间隔。启动后，Visy 会尝试为整个申请组预约这段时间里最早的空位。','Choose the days you can attend. Once started, the earliest opening in range will be requested automatically.');
+    if (canMove) secondaries.push(['focus',focus],['stop',t('保留原预约并关闭窗口','Keep Appointment And Close Window')]);
+  } else if (existing) {
+    detail = t(s.message || '原预约已保留，请在官网核对。','The original appointment is unchanged. Check the location, date and time on the official site.');
+    if (s.running) { key = 'focus'; label = focus; secondaries.push(['stop',close]); }
+  } else if (state === 'success') {
+    key = s.running ? 'resume' : 'start';
+    label = t('查找更早日期','Look For Earlier Dates');
+    const old = changed && receipt?.original;
+    const prior = old ? t('原预约为 ','Previously booked for ') + old.date + ' · ' + old.time + t('。','. ') : '';
+    detail = prior + t('监控已停止。再次核对预约后，可以设置更早的日期范围。','Monitoring has stopped. Recheck the appointment to choose earlier dates.');
+    if (s.running) secondaries.push(['focus',focus],['stop',close]);
+  } else if (state === 'uncertain' || state === 'verifying') {
+    detail = t('已暂停自动提交。请先在官网核对本次预约结果。','Automatic submissions are locked. Check the official site before continuing.');
+    key = s.running && state === 'verifying' ? 'focus' : 'resume';
+    label = key === 'focus' ? focus : t('重新核实','Verify Again');
+    if (s.running) {
+      if (key !== 'focus') secondaries.push(['focus',focus]);
+      secondaries.push(['stop',t('停止核实','Stop Verification')]);
+    } else if (s.receipt && s.receipt.status !== 'confirmed') {
+      secondaries.push(['resolve',t('确认未成功，解除提交锁','Unlock After Checking')]);
+    }
+  } else if (state === 'attention') {
+    detail = t(s.message || '请在官网窗口核对登录和预约状态。', !s.running ?
+      'Check your browser, credentials and Keychain, then reconnect.' :
+      'Open the appointment window. Check sign-in, verification prompts and appointment details before continuing.');
+    if (s.running) {
+      key = 'focus'; label = focus;
+      secondaries.push(['resume',t('已处理，继续','Done, Continue')],['stop',pause]);
+    } else if (!c.detect_only && !s.receipt) {
+      key = 'redetect'; label = verify;
+    }
+  } else if (state === 'booking') {
+    key = null;
+    detail = t('正在提交并核实结果，请保持官网窗口打开。','Leave the appointment window open while your submission is verified.');
+  } else if (s.running && c.detect_only && !s.rescheduling) {
+    detail = t('正在查看申请组的预约状态。这一步不会提交预约。','Checking your application group. No appointment is submitted during this step.');
+    label = t('停止检查','Stop Checking');
+  } else if (!s.running && c.detect_only) {
+    detail = t('请重新核对官网状态。改签需要重新授权。','Check your status again. Rescheduling requires fresh approval.');
+  }
+  if (!s.running && key === 'start' && !c.detect_only && !s.receipt) key = 'redetect';
+  if (!s.running) waitingForStop = false;
+  set('check-label', counting ? (retry ? t('下次重试','Retry In') : t('下一次检查','Next Check')) :
+    t('预约状态','Appointment Status'));
+  set('status', waitingForStop ? t('正在停止','Stopping') : phase[state] || t('请核对预约状态','Check Your Status'));
+  show('status', !counting || waitingForStop);
+  show('countdown', counting && !waitingForStop);
+  set('last-check', s.last_check ? t('上次检查 ','Last check ') + (s.last_check.startsWith(s.today) ? '' : s.last_check.slice(0,10) + ' ') + time(s.last_check) : '');
+  set('detail', detail);
+  show('detail', !!detail);
+  show('monitor', !!key);
+  set('monitor', label);
+  $('monitor').disabled = busy || waitingForStop || !$('offline').hidden;
+  $('monitor').onclick = () => run(key);
+  $('extra').replaceChildren(...secondaries.map(([id, text]) => {
+    const el = document.createElement('button');
+    el.className = 'link';
+    el.textContent = text;
+    el.disabled = busy || waitingForStop;
+    el.onclick = () => run(id);
+    return el;
+  }));
+  show('extra', !!secondaries.length);
+  show('status-info', !!detail || !!secondaries.length);
+  show('preferences', editable || (active && !!c.earliest_date && !['uncertain','verifying','success'].includes(state)));
+  fillDates(s, moving, editable);
+  tick();
+}
+
+function run(key) {
+  if (busy || !$('offline').hidden) return;
+  if (key === 'book' || key === 'move') return startReview(key === 'move');
+  if (key === 'resolve') return review('resolve', t('解除提交保护？','Unlock Submissions?'),
+    t('如果官网已经预约成功，请保留提交保护。','Keep the lock if the appointment was booked.'),
+    t('解除提交锁','Unlock'));
+  if (key === 'redetect') return configure({email:current.config.email,auto_book:false,detect_only:true,
+    auto_login_ack:!!current.config.auto_login_ack,interval_seconds:current.config.interval_seconds});
+  if (key) action(key, key === 'start' ? {account_id:current.account_id} : {});
+}
+
+function tick() {
+  if (!current?.next_check || $('countdown').hidden) return;
+  const n = Math.max(0, Math.ceil(current.next_check - Date.now() / 1000));
+  const pad = num => String(num).padStart(2, '0');
+  set('countdown', (n >= 3600 ? pad(Math.floor(n/3600)) + ':' : '') + pad(Math.floor(n/60)%60) + ':' + pad(n%60));
+}
+
+function render(s, force = false) {
+  const previous = current;
+  const accountChanged = !previous || previous.configured !== s.configured ||
+    previous.account_id !== s.account_id || previous.config.email !== s.config.email;
+  const nextKey = JSON.stringify([s.state, s.config, s.running, s.approval_id, s.current_visit, s.receipt,
+    s.rescheduling, s.message, s.today, s.account_id, s.last_check, s.next_check]);
+  current = s;
+  if (!force && pageKey === nextKey) { tick(); return; }
+  if (pending && pending.key !== nextKey && $('review').open) {
+    $('review').close();
+    warn(t('预约状态有变化，请重新核对。','Your status changed. Review the details again.'));
+  }
+  pageKey = nextKey;
+  if (accountChanged) {
+    if (!s.configured) {
+      for (const id of [...dateIds, 'interval']) $(id).value = '';
+      for (const id of ['visit-date','visit-city','last-check','detail']) set(id, '');
+      window.syncVisyControls();
+    }
+    formKey = null;
+    records = undefined;
+    historyVersion++;
+    window.drawHistory({}, s.today);
+    set('signed-in', s.config.email || '');
+    $('values').replaceChildren();
+  }
+  if (s.configured) {
+    homeState(s);
+    $('edit').disabled = $('forget').disabled = !!s.running || busy;
+    set('account-note', s.running ? t('请先在主页暂停监控或关闭官网窗口，再更新或断开账号。','Pause checks or close the appointment window from Home before changing the account.') :
+      t('密码由本机钥匙串保管。更新账号后会重新检查预约状态。','Your password is in Keychain. Updating the account starts a new status check.'));
+    if (accountChanged || s.last_check !== previous?.last_check || s.today !== previous?.today) loadHistory();
+  }
+  if (accountChanged || (page === 'account' && s.running)) navigate(s.configured ? 'home' : 'welcome');
+  else if (force || previous?.today !== s.today) navigate(page);
+}
+
+async function refresh() {
+  if (stopped || busy || refreshing) return;
+  refreshing = (async () => {
+    try {
+      const s = await api('status');
+      if (stopped || busy) return;
+      const lost = !$('offline').hidden;
+      show('offline', false);
+      render(s, lost);
+    } catch (error) {
+      if (error instanceof ReferenceError || error instanceof RangeError) throw error;
+      show('offline', true);
+      $('review').close();
+      $('monitor').disabled = true;
+    }
+  })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+function configure(data) {
+  return action('config', {...data, account_id:current.account_id});
+}
+
+async function action(name, data) {
+  if (busy || stopped || !$('offline').hidden) return;
+  busy = true;
+  warn('');
+  $('connect').disabled = $('monitor').disabled = true;
+  let error = '';
+  try {
+    await refreshing;
+    const result = await api(name, data);
+    if (name === 'config') {
+      await api('start', {account_id:result.account_id});
+    } else if (name === 'stop') {
+      waitingForStop = true;
+    } else if (name === 'quit') {
+      stopped = true;
+      clearSecrets();
+      navigate('closed');
+    }
+  } catch (e) {
+    error = e instanceof TypeError ? t('连接中断。请先核对状态，再决定是否重试。','Connection interrupted. Check the current status before retrying.') : e.message;
+  } finally {
+    busy = false;
+    $('connect').disabled = false;
+    $('monitor').disabled = waitingForStop;
+    await refresh();
+    if (error) warn(error);
+  }
+}
+
+window.setupVisyEffects();
+translate();
+refresh();
+setInterval(refresh, 1800);
+setInterval(tick, 1000);
+setInterval(loadHistory, 30000);
